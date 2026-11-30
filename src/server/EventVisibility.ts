@@ -13,23 +13,25 @@ import { Faction } from '../types';
 export type ViewerContext =
   | { kind: 'spectator'; omniscient: true }
   | { kind: 'spectator'; omniscient: false }
+  | { kind: 'observer'; showRoles?: boolean }
   | { kind: 'player'; seatId: string; faction?: Faction }
   | { kind: 'operator' };
 
-export type EventVisibilityClass = 'public' | 'spectator-only' | 'owner-only';
+export type EventVisibilityClass = 'public' | 'spectator-only' | 'owner-only' | 'diagnostic';
 
 /** 事件声明必须穷尽；GameEventPayloadMap 新增成员而未补策略时会编译失败。 */
 export const EVENT_POLICIES = {
   game_start: 'public', game_paused: 'public', game_resumed: 'public', game_cancelled: 'public',
   human_input_required: 'owner-only', wolf_partners_private: 'owner-only', phase_change: 'public',
   night_action_start: 'spectator-only', night_action_done: 'spectator-only', seer_result_private: 'owner-only',
+  night_story: 'public',
   dawn_result: 'public', player_speak: 'public', sheriff_final_speech: 'public',
   sheriff_election_start: 'public', sheriff_election_end: 'public', sheriff_elected: 'public',
   wolf_explode: 'public', sheriff_speech: 'public', sheriff_withdraw: 'public', sheriff_vote: 'public',
   sheriff_vote_result: 'public', sheriff_pk_speech: 'public', sheriff_transfer: 'public',
   vote_pk_start: 'public', vote_tie: 'public', player_vote: 'public', vote_result: 'public',
   player_eliminated: 'public', player_last_words: 'public', hunter_shoot: 'public', game_end: 'public',
-  ai_decision_degraded: 'public', provider_fallback: 'public', llm_alert: 'public',
+  ai_decision_degraded: 'diagnostic', provider_fallback: 'diagnostic', llm_alert: 'diagnostic',
 } satisfies Record<GameEventType, EventVisibilityClass>;
 
 const PUBLIC_AI_OPERATIONS = new Set(['speak', 'vote', 'sheriffSpeech', 'sheriffVote', 'decision']);
@@ -85,6 +87,10 @@ export function projectPlayersForViewer<T extends Record<string, unknown>>(playe
       if (Array.isArray(wolfPartners)) copy['wolfPartners'] = [...wolfPartners];
       return copy as T;
     }
+    if (viewer.kind === 'observer' && viewer.showRoles) {
+      delete copy['wolfPartners'];
+      return copy as T;
+    }
     if (viewer.kind === 'player' && id === viewer.seatId) {
       if (player.faction !== Faction.WOLF) delete copy['wolfPartners'];
       else if (Array.isArray(wolfPartners)) copy['wolfPartners'] = [...wolfPartners];
@@ -126,6 +132,11 @@ export function projectEventForViewer(input: GameUIEvent, viewer: ViewerContext)
       const d = source.data;
       return event(source, source.type, { playerId: d.playerId, playerName: d.playerName, roleName: d.roleName, targetName: d.targetName, reasoning: d.reasoning });
     }
+    case 'night_story':
+      return event(source, source.type, {
+        roleName: source.data.roleName, targetName: source.data.targetName,
+        ...(source.data.action === 'save' || source.data.action === 'poison' ? { action: source.data.action } : {}),
+      });
     case 'game_start': {
       const d = source.data;
       return event(source, source.type, {
@@ -189,6 +200,12 @@ export function projectEventForViewer(input: GameUIEvent, viewer: ViewerContext)
     }
     case 'game_end': {
       const d = source.data;
+      if (viewer.kind === 'observer') {
+        return event(source, source.type, {
+          winner: d.winner, reason: d.reason,
+          players: d.players.map(p => projectStartPlayer(p, viewer)) as EventPlayerSnapshot[],
+        });
+      }
       return event(source, source.type, { winner: d.winner, reason: d.reason, players: d.players.map(p => ({ id: p.id, name: p.name, title: p.title, roleType: p.roleType, faction: p.faction, isAlive: p.isAlive, ...(p.wolfPartners ? { wolfPartners: [...p.wolfPartners] } : {}) })) });
     }
     case 'ai_decision_degraded': {
@@ -216,6 +233,6 @@ export function shouldRecordForPublicReplay(eventValue: GameUIEvent): boolean {
 /** 生成可安全持久化的公共投影；调用方无需自行组合策略。 */
 export function projectEventForPublicReplay(eventValue: GameUIEvent): GameUIEvent | null {
   return shouldRecordForPublicReplay(eventValue)
-    ? projectEventForViewer(eventValue, { kind: 'spectator', omniscient: false })
+    ? projectEventForViewer(eventValue, { kind: 'observer' })
     : null;
 }

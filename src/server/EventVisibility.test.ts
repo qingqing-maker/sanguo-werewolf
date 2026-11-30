@@ -35,7 +35,7 @@ function data(event: GameUIEvent | null): Record<string, unknown> {
 }
 
 async function main(): Promise<void> {
-  assert.equal(Object.keys(EVENT_POLICIES).length, 34, '策略表应覆盖当前全部事件');
+  assert.equal(Object.keys(EVENT_POLICIES).length, 35, '策略表应覆盖当前全部事件');
 
   const seerPrivate = makeEvent('seer_result_private', { seerId: 'seer', targetName: '狼', isWolf: true, round: 1 });
   for (const [name, viewer] of Object.entries(viewers)) {
@@ -54,6 +54,8 @@ async function main(): Promise<void> {
   assert.ok(projectEventForViewer(night, viewers.operator));
   assert.equal(projectEventForViewer(night, viewers.restricted), null);
   assert.equal(projectEventForViewer(night, viewers.ownerGood), null);
+  const nightStory = makeEvent('night_story', { roleName: '神医', targetName: '军师', action: 'save' });
+  assert.deepEqual(data(projectEventForPublicReplay(nightStory)), { roleName: '神医', targetName: '军师', action: 'save' });
 
   const players = [
     { id: 'seer', name: '军师', title: '卧龙', roleType: RoleType.SEER, faction: Faction.GOOD, isAlive: true, wolfPartners: ['secret'] },
@@ -87,6 +89,7 @@ async function main(): Promise<void> {
   assert.equal(data(projectEventForViewer(speech, viewers.otherGood)).innerThoughts, undefined);
   assert.equal(data(projectEventForViewer(speech, viewers.restricted)).innerThoughts, undefined);
   assert.equal(data(projectEventForViewer(speech, viewers.operator)).innerThoughts, '秘密');
+  assert.equal(data(projectEventForViewer(speech, { kind: 'observer', showRoles: true })).innerThoughts, undefined);
   const finalSpeech = makeEvent('sheriff_final_speech', { sheriffId: 'seer', sheriffName: '军师', innerThoughts: '秘密', speech: '公开', round: 1 });
   assert.equal(data(projectEventForViewer(finalSpeech, viewers.otherGood)).innerThoughts, undefined);
 
@@ -113,6 +116,8 @@ async function main(): Promise<void> {
   for (const viewer of Object.values(viewers)) {
     assert.equal((data(projectEventForViewer(ended, viewer)).players as any[])[1].roleType, RoleType.WEREWOLF, '终局完整揭示');
   }
+  assert.ok((data(projectEventForPublicReplay(ended)).players as any[]).every(player => !player.roleType && !player.faction));
+  assert.equal(projectEventForPublicReplay(alert), null);
 
   assert.equal(shouldRecordForPublicReplay(seerPrivate), false);
   assert.equal(projectEventForPublicReplay(seerPrivate), null);

@@ -9,6 +9,7 @@ export type ClientCommand =
   | { type: 'create_room' | 'close_room' }
   | { type: 'ping' }
   | { type: 'page_visibility'; visible: boolean }
+  | { type: 'spectator_roles'; enabled: boolean; gameId: string }
   | { type: 'start_game'; config?: Record<string, unknown> }
   | { type: 'pause_game' | 'resume_game' | 'cancel_game' }
   | { type: 'restart_game'; config?: Record<string, unknown> }
@@ -92,6 +93,10 @@ export function decodeClientCommand(value: unknown): ClientCommand | null {
     case 'page_visibility':
       return exactKeys(value, ['type', 'visible'], ['type', 'visible']) && typeof value.visible === 'boolean'
         ? { type: 'page_visibility', visible: value.visible } : null;
+    case 'spectator_roles':
+      return exactKeys(value, ['type', 'enabled', 'gameId'], ['type', 'enabled', 'gameId'])
+        && typeof value.enabled === 'boolean' && typeof value.gameId === 'string' && ID_PATTERN.test(value.gameId)
+        ? { type: 'spectator_roles', enabled: value.enabled, gameId: value.gameId } : null;
     case 'pause_game': case 'resume_game': case 'cancel_game':
       return exactKeys(value, ['type'], ['type']) ? { type: value.type } : null;
     case 'start_game': case 'restart_game': {
