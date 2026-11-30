@@ -132,8 +132,7 @@ const CHARACTERS = new Map([
 
 // ====== TTS 语音模块 ======
 const TTS_PREFERENCE_KEY = 'sanguo-voice-enabled';
-const savedVoicePreference = localStorage.getItem(TTS_PREFERENCE_KEY);
-let ttsEnabled = savedVoicePreference === null ? !window.matchMedia?.('(max-width: 820px)')?.matches : savedVoicePreference === '1';
+let ttsEnabled = localStorage.getItem(TTS_PREFERENCE_KEY) !== '0';
 let shellRegistrationStarted = false;
 
 function cacheGameShell() {
@@ -146,10 +145,15 @@ let ttsSpeaking = false;
 let voicesLoaded = false;
 let maleVoice = null;
 let femaleVoice = null;
-// 后端 TTS 是否可用（火山方舟 TTS 已配置）。启动时探测一次
 let backendTtsAvailable = false;
-// 当前正在播放的 audio 元素（用于 toggleTts 关闭时立即停）
+let backendTtsStatusRequest = null;
+let voiceAudio = null;
+let voiceActivated = false;
+let voiceActivationPending = false;
+let voicePlaybackBlocked = false;
+let voiceFailureNotified = false;
 let currentAudio = null;
+let currentAudioCleanup = null;
 let currentAudioFallback = null;
 let currentTtsItem = null;
 let ttsResumeWaiters = [];
@@ -162,7 +166,7 @@ const queuedPresentationSequences = new Set();
  * 为什么单靠清空 ttsQueue 不够：processQueue() 里有 `await fetch('/api/tts')`，
  * 合成一句要几百毫秒。若用户在这期间点了"再来一局"，stopPendingTts() 清空队列并置
  * ttsSpeaking=false，但**那个已经飞在半空的 fetch 无从取消**——它 resolve 后照样
- * new Audio().play()，上一局的语音就漏进了新一局。清队列只能拦住"还没开始"的，
+ * 开始播放，上一局的语音就漏进了新一局。清队列只能拦住"还没开始"的，
  * 拦不住"正在路上"的。
  *
  * 解法：每个异步任务进入时捕获当时的 epoch，在每个 await 之后比对。
@@ -172,17 +176,43 @@ const queuedPresentationSequences = new Set();
 let ttsEpoch = 0;
 
 // 认证后探测后端 TTS；Bearer 绑定当前服务端会话。
-async function refreshBackendTtsStatus() {
-  if (!authenticated) return;
-  try {
-    const r = await fetch(roomApi('/api/tts/status'), { headers: { Authorization: `Bearer ${sessionToken}` }, cache: 'no-store' });
-    const j = await r.json().catch(() => ({}));
-    backendTtsAvailable = r.ok && !!j.enabled;
-    if (j.quotaExhausted) notifyTtsQuotaExhausted();
-    console.log('[TTS] 后端 TTS:', backendTtsAvailable ? `已启用（${j.provider || 'provider'}）` : '不可用（回退到浏览器 TTS）');
-  } catch (e) {
-    backendTtsAvailable = false;
-  }
+function refreshBackendTtsStatus() {
+  if (!authenticated || !isPresentationClient) return;
+  const generation = connectionGeneration;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  const request = fetch(roomApi('/api/tts/status'), {
+    headers: { Authorization: `Bearer ${sessionToken}` }, cache: 'no-store', signal: controller.signal,
+  }).then(async response => {
+    const status = await response.json();
+    if (generation !== connectionGeneration || backendTtsStatusRequest !== request) return;
+    backendTtsAvailable = response.ok && !!status.enabled;
+    if (status.quotaExhausted) notifyTtsQuotaExhausted();
+  }).catch(() => {
+    if (generation === connectionGeneration && backendTtsStatusRequest === request) backendTtsAvailable = false;
+  }).finally(() => {
+    clearTimeout(timeout);
+    if (backendTtsStatusRequest === request) backendTtsStatusRequest = null;
+  });
+  backendTtsStatusRequest = request;
+}
+
+function activateVoicePlayback() {
+  if (!ttsEnabled || voiceActivated || voiceActivationPending || currentAudio) return;
+  // WebKit 按媒体元素授权。点击时启动本地静音 WAV，之后在同一元素切换语音源。
+  const silence = 'UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+  const audio = voiceAudio ??= new Audio();
+  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(silence), c => c.charCodeAt(0))], { type: 'audio/wav' }));
+  audio.src = url;
+  voiceActivationPending = true;
+  void audio.play().then(() => {
+    voiceActivated = true;
+    voicePlaybackBlocked = false;
+    syncTtsButton();
+  }).catch(() => {}).finally(() => {
+    voiceActivationPending = false;
+    URL.revokeObjectURL(url);
+  });
 }
 
 // 初始化语音列表
@@ -299,7 +329,8 @@ function pauseTtsPlayback() {
 function resumeTtsPlayback() {
   releaseTtsResumeWaiters();
   if (currentAudio) {
-    currentAudio.play().catch(() => currentAudioFallback?.());
+    const fallback = currentAudioFallback;
+    currentAudio.play().catch(error => fallback?.(error));
   }
   try { window.speechSynthesis?.resume?.(); } catch {}
   processQueue();
@@ -333,12 +364,6 @@ function speakText(text, playerName, showMessage, sequence) {
     return;
   }
   if (Number.isSafeInteger(sequence) && sequence > 0) queuedPresentationSequences.add(sequence);
-  // 若后端 TTS 不可用，且浏览器也没有 speechSynthesis，直接跳过
-  if (!backendTtsAvailable && !window.speechSynthesis) {
-    showTtsItem(item);
-    finishTtsItem(item);
-    return;
-  }
   // 打上当前代次戳：这句话属于"第 ttsEpoch 代"。换局/静音会递增代次，
   // 届时这条即便还在队列里或正卡在 fetch 途中，也会被识别为过期并丢弃。
   // showMessage 也随语音排队：只有轮到这句话朗读时才把文字插入页面，
@@ -363,7 +388,10 @@ function applyPresentationRole(enabled, pendingSequence, nextPresentationToken =
   }
   isPresentationClient = next;
   presentationToken = isPresentationClient ? nextPresentationToken : null;
-  if (isPresentationClient) resumePendingPresentation(pendingSequence);
+  if (isPresentationClient) {
+    if (ttsEnabled && !backendTtsAvailable && !backendTtsStatusRequest) refreshBackendTtsStatus();
+    resumePendingPresentation(pendingSequence);
+  }
 }
 
 async function processQueue() {
@@ -393,12 +421,16 @@ async function processQueue() {
     finishTtsItem(item);
     ttsSpeaking = false;
     currentAudio = null;
+    currentAudioCleanup = null;
     currentAudioFallback = null;
     currentTtsItem = null;
     processQueue();
   };
 
-  // 优先：后端火山方舟 TTS
+  if (backendTtsStatusRequest) await backendTtsStatusRequest;
+  if (epoch !== ttsEpoch) return;
+
+  // 优先使用服务端角色配音。
   if (backendTtsAvailable) {
     try {
       const resp = await fetch(roomApi('/api/tts'), {
@@ -429,44 +461,45 @@ async function processQueue() {
       const blob = await resp.blob();
       // 读 body 也是异步的，再校验一次。
       if (epoch !== ttsEpoch) return;
+      await waitForTtsResume();
+      if (epoch !== ttsEpoch) return;
       const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
+      const audio = voiceAudio ??= new Audio();
       let cleaned = false;
-      let fallbackStarted = false;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
+        audio.onended = audio.onerror = null;
+        audio.pause();
+        audio.removeAttribute('src');
         URL.revokeObjectURL(url);
       };
-      const fallback = () => {
-        if (fallbackStarted || epoch !== ttsEpoch) return;
-        fallbackStarted = true;
+      const fallback = error => {
+        if (cleaned || epoch !== ttsEpoch) return;
+        if (error?.name === 'NotAllowedError') {
+          voiceActivated = false;
+          voicePlaybackBlocked = true;
+          syncTtsButton();
+        }
         cleanup();
-        try { audio.pause(); audio.src = ''; } catch {}
         currentAudio = null;
+        currentAudioCleanup = null;
         currentAudioFallback = null;
         browserSpeak(text, playerName, epoch, nextTurn);
       };
-      audio.addEventListener('ended', () => { cleanup(); nextTurn(); });
-      audio.addEventListener('error', () => {
-        if (epoch !== ttsEpoch) return;
-        console.warn('[TTS] 音频播放失败，回退浏览器 TTS');
-        fallback();
-      });
-      await waitForTtsResume();
-      if (epoch !== ttsEpoch) { cleanup(); return; }
       currentAudio = audio;
+      currentAudioCleanup = cleanup;
       currentAudioFallback = fallback;
-      await audio.play().catch(() => {
-        if (epoch !== ttsEpoch) return;
-        console.warn('[TTS] 音频 play 被拒（可能未交互），回退');
-        fallback();
-      });
-      // play() 成功后仍可能已换局（await 之后）：立刻停掉，别让上一局的声音漏出来。
-      if (epoch !== ttsEpoch) {
-        try { audio.pause(); audio.src = ''; } catch {}
-        cleanup();
-      }
+      audio.onended = () => { cleanup(); nextTurn(); };
+      audio.onerror = () => fallback();
+      audio.src = url;
+      await audio.play().then(() => {
+        if (cleaned || epoch !== ttsEpoch) return;
+        voiceActivated = true;
+        voicePlaybackBlocked = false;
+        voiceFailureNotified = false;
+        syncTtsButton();
+      }, fallback);
       return;
     } catch (e) {
       if (epoch !== ttsEpoch) return;
@@ -481,7 +514,17 @@ async function processQueue() {
 
 function browserSpeak(text, playerName, epoch, done) {
   if (epoch !== ttsEpoch) return;
-  if (!window.speechSynthesis) { done(); return; }
+  const unableToPlay = () => {
+    if (epoch !== ttsEpoch) return;
+    if (!voiceFailureNotified) {
+      voiceFailureNotified = true;
+      showToast('语音未播放', voicePlaybackBlocked
+        ? '请点顶部的「点此开启语音」，为后续发言启用播放。'
+        : '暂时无法播放语音，对局可以继续。', 'info');
+    }
+    done();
+  };
+  if (!window.speechSynthesis) { unableToPlay(); return; }
   void waitForTtsResume().then(() => {
     if (epoch !== ttsEpoch) return;
     if (!voicesLoaded) initVoices();
@@ -495,8 +538,8 @@ function browserSpeak(text, playerName, epoch, done) {
     if (voice) utterance.voice = voice;
     // speechSynthesis.cancel() 会触发 onend/onerror；跨代时不驱动队列（done 内部也有兜底校验）。
     utterance.onend = done;
-    utterance.onerror = done;
-    speechSynthesis.speak(utterance);
+    utterance.onerror = unableToPlay;
+    try { speechSynthesis.speak(utterance); } catch { unableToPlay(); }
   });
 }
 
@@ -690,10 +733,10 @@ function processEvent(msg) {
       spectatorRolesShown = false;
       supportsPageVisibility = !!msg.data.supportsPageVisibility;
       if (document.hidden) reportPageVisibility(false);
-      if (ttsEnabled) void refreshBackendTtsStatus();
       isHost = !!msg.data.isHost;
       isPresentationClient = !!msg.data.isPresentationClient;
       presentationToken = isPresentationClient ? msg.data.presentationToken || null : null;
+      if (ttsEnabled) refreshBackendTtsStatus();
       mySeatId = msg.data.seatId || null;
       capabilities = msg.data.capabilities || {};
       roomState = msg.data.room || roomState;
@@ -906,9 +949,9 @@ function processEvent(msg) {
       gamePaused = false;
       modelFailure = null;
       clearModelToast();
-      resumeTtsPlayback();
       updateControlButtons();
-      addLog('游戏已继续', 'system');
+      renderGameResumed();
+      resumeTtsPlayback();
       break;
     case 'game_cancelled':
       clearModelToast();
@@ -974,6 +1017,7 @@ function continueSavedGame() {
   const save = readGameCheckpoint();
   if (!authenticated || gameStarted || checkpointRequested || !save?.value) return;
   if (roomState.exists && !roomState.isCreator) return;
+  activateVoicePlayback();
   if (roomGateway && !roomState.exists) { void requestRoom(save); return; }
   checkpointRequested = true;
   authenticated = false;
@@ -1187,15 +1231,14 @@ function toggleMatchPause() {
  *
  * 关键是 `ttsEpoch++`：光清 ttsQueue 是不够的。processQueue 里 `await fetch('/api/tts')`
  * 往返可能有几百毫秒，这期间用户点了"再来一局"——那个已经飞在半空的请求返回后，
- * 照样会 new Audio().play()，于是上一局的语音漏进新一局（实测就是这个现象）。
+ * 照样会开始播放，于是上一局的语音漏进新一局。
  * 递增代次后，所有在途回调在每个 await 边界都会发现 epoch 不匹配而自行退出。
  */
 function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = showQueuedMessages) {
   ttsEpoch++;
-  if (currentAudio) {
-    try { currentAudio.pause(); currentAudio.src = ''; } catch {}
-    currentAudio = null;
-  }
+  currentAudioCleanup?.();
+  currentAudioCleanup = null;
+  currentAudio = null;
   if (window.speechSynthesis) speechSynthesis.cancel();
   // 用户只是切到静音时，不能把已经收到但尚未轮到显示的发言一起丢掉。
   // 先按原顺序补显示，再清空语音队列；换局/回放则不传此参数，旧局内容直接作废。
@@ -1330,6 +1373,7 @@ function startGame() {
 // 参战模式：把选定人物名并入 config，后端据此强制该人物入局并标记为人类座位。
 function startGameAsPlayer(name) {
   if (!authenticated || !capabilities.startGame || gameStarted || gameStartPending || ws?.readyState !== WebSocket.OPEN) return;
+  activateVoicePlayback();
   clearPendingHumanInput();
   humanCharacterName = name;
   mySeatId = null;
@@ -1372,6 +1416,7 @@ function pauseGame() {
 
 function resumeGame() {
   if (ws && ws.readyState === WebSocket.OPEN) {
+    activateVoicePlayback();
     ws.send(JSON.stringify({ type: 'resume_game' }));
   }
 }
@@ -1398,11 +1443,17 @@ function returnToLobbyAfterCancel() {
 }
 
 function toggleTts() {
+  if (ttsEnabled && voicePlaybackBlocked) {
+    activateVoicePlayback();
+    return;
+  }
   ttsEnabled = !ttsEnabled;
   try { localStorage.setItem(TTS_PREFERENCE_KEY, ttsEnabled ? '1' : '0'); } catch (_) {}
   syncTtsButton();
   if (ttsEnabled) {
-    void refreshBackendTtsStatus();
+    voiceFailureNotified = false;
+    activateVoicePlayback();
+    refreshBackendTtsStatus();
   } else {
     // 停止当前朗读并作废在途请求。必须走 stopPendingTts（含 epoch 自增）：
     // 否则点静音时正在 fetch 的那句，返回后仍会播出来——听起来就是"按了静音还在响"。
@@ -1412,7 +1463,7 @@ function toggleTts() {
 
 function syncTtsButton() {
   const btn = document.getElementById('btnTts');
-  btn.textContent = ttsEnabled ? '🔊 语音' : '🔇 静音';
+  btn.textContent = !ttsEnabled ? '🔇 开启语音' : voicePlaybackBlocked ? '🔊 点此开启语音' : '🔊 语音已开';
   btn.setAttribute('aria-pressed', String(ttsEnabled));
 }
 
@@ -1984,7 +2035,7 @@ function renderActiveTimelineEvent(event) {
       addSystemMessage(`⏸ ${pauseStatusText(event.data)}`);
       break;
     case 'game_resumed':
-      addLog('游戏已继续', 'system');
+      renderGameResumed();
       break;
   }
 }
@@ -1993,6 +2044,11 @@ function pauseStatusText(data) {
   if (data.modelFailure) return '模型请求失败，对局暂停';
   if (data.reason === 'host_away') return '主持人已离开，对局自动暂停';
   return '游戏已暂停';
+}
+
+function renderGameResumed() {
+  addLog('游戏已继续', 'system');
+  addSystemMessage('▶ 游戏已继续', 'resumed');
 }
 
 function restorePrivateSnapshot(snapshot) {
@@ -2347,7 +2403,10 @@ function createCharacterLabel(name, title) {
   label.className = 'player-info';
   const nameText = document.createElement('span');
   nameText.className = 'player-name';
-  nameText.textContent = name;
+  const nameLabel = document.createElement('span');
+  nameLabel.className = 'player-name-text';
+  nameLabel.textContent = name;
+  nameText.appendChild(nameLabel);
   const titleText = document.createElement('span');
   titleText.className = 'player-title';
   titleText.textContent = title;

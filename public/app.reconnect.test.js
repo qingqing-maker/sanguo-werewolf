@@ -96,7 +96,7 @@ class FakeDocument {
   }
 }
 
-function makeHarness(savedScroll = new Map()) {
+function makeHarness(savedScroll = new Map(), requireAudioGesture = false) {
   const document = new FakeDocument();
   document.body.classList.add('lobby-view');
   const ids = [
@@ -119,6 +119,7 @@ function makeHarness(savedScroll = new Map()) {
   const audioInstances = [];
   const windowListeners = new Map();
   let pendingFetch = null;
+  let userGesture = false;
 
   class FakeWebSocket {
     static OPEN = 1;
@@ -137,9 +138,18 @@ function makeHarness(savedScroll = new Map()) {
   }
 
   class FakeAudio {
-    constructor(url) { this.url = url; this.paused = false; this.played = false; this.playCount = 0; this.listeners = {}; audioInstances.push(this); }
-    addEventListener(type, listener) { this.listeners[type] = listener; }
-    play() { this.played = true; this.paused = false; this.playCount++; return Promise.resolve(); }
+    constructor() { this.paused = false; this.played = false; this.playCount = 0; audioInstances.push(this); }
+    removeAttribute(name) { delete this[name]; }
+    play() {
+      if (requireAudioGesture && !this.activated && !userGesture) {
+        return Promise.reject(Object.assign(new Error('Gesture required'), { name: 'NotAllowedError' }));
+      }
+      this.activated = true;
+      this.played = true;
+      this.paused = false;
+      this.playCount++;
+      return Promise.resolve();
+    }
     pause() { this.paused = true; }
   }
 
@@ -164,6 +174,7 @@ function makeHarness(savedScroll = new Map()) {
     sessionStorage: { getItem: (key) => savedScroll.get(key) ?? null, setItem: (key, value) => savedScroll.set(key, value) },
     crypto: { getRandomValues: (array) => array.fill(1) },
     btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
+    atob: (value) => Buffer.from(value, 'base64').toString('binary'),
     Uint8Array,
     EventSequence,
     WebSocket: FakeWebSocket,
@@ -181,6 +192,7 @@ function makeHarness(savedScroll = new Map()) {
     speechSynthesis,
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     Audio: FakeAudio,
+    AbortController,
     URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
     Blob,
     Set,
@@ -204,6 +216,11 @@ function makeHarness(savedScroll = new Map()) {
     context, document, timers, fetchCalls, audioInstances, speechSynthesis, windowListeners,
     sockets: FakeWebSocket.instances,
     evaluate,
+    click(expression) {
+      userGesture = true;
+      try { return evaluate(expression); }
+      finally { userGesture = false; }
+    },
     runNextTimer() {
       const timer = timers.find((candidate) => candidate.active);
       assert.ok(timer, '应存在待执行 timer');
@@ -245,7 +262,7 @@ function logs(harness) {
   return harness.document.getElementById('eventLog').children.map((child) => child.textContent);
 }
 
-async function flush() { await Promise.resolve(); await Promise.resolve(); }
+const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function main() {
   console.log('\n=== 前端真实 app.js 重连状态机 VM 测试 ===\n');
@@ -582,8 +599,10 @@ async function main() {
     await flush();
     await flush();
     assert.equal(h.audioInstances.length, 1, '第一段后端 TTS 应已创建音频播放器');
-    h.audioInstances[0].listeners.ended();
+    h.audioInstances[0].onended();
     assert.equal(dialogue.children.length, before + 2, '第一段音频结束后才显示第二名角色');
+    await flush(); await flush();
+    assert.equal(h.audioInstances.length, 1, '下一名角色复用已激活的播放器');
   });
 
   await check('主持人只在当前发言 TTS 结束后发送对应 sequence 回执', async () => {
@@ -596,7 +615,7 @@ async function main() {
     assert.equal(socket.sent.some((message) => message.type === 'speech_presented'), false, '播放结束前不得回执');
     const ttsRequest = h.fetchCalls.find((call) => call.url === '/api/tts');
     assert.equal(ttsRequest.options.headers['X-Presentation-Token'], 'P'.repeat(43));
-    h.audioInstances[0].listeners.ended();
+    h.audioInstances[0].onended();
     assert.deepEqual(socket.sent.at(-1), {
       type: 'speech_presented',
       data: { gameId: 'g1', sequence: 4 },
@@ -616,29 +635,55 @@ async function main() {
     assert.equal(socket.sent.some((message) => message.type === 'speech_presented'), false, '暂停时不得把当前发言标记为已播完');
     socket.message({ type: 'game_resumed', data: { gameId: 'g1' }, sequence: 3 });
     assert.ok(audio.playCount >= 2, '继续后应恢复当前音频');
-    audio.listeners.ended();
+    assert.ok(h.document.getElementById('dialogueArea').children.some(entry =>
+      entry.children[0]?.textContent === '▶ 游戏已继续'));
+    audio.onended();
     assert.equal(socket.sent.at(-1).data.sequence, 1, '恢复后真正 ended 才回执原发言 sequence');
+  });
+
+  await check('手机在点击开局时激活播放器，后续发言复用同一播放器', async () => {
+    const h = makeHarness(new Map(), true);
+    const socket = h.sockets[0];
+    socket.open();
+    socket.message(authenticated({ isHost: true, isPresentationClient: true, capabilities: { startGame: true } }));
+    assert.equal(h.document.getElementById('btnTts')['aria-pressed'], 'true');
+    h.click('startGame()');
+    assert.equal(h.audioInstances[0].playCount, 1);
+    socket.message({
+      type: 'game_start', data: { gameId: 'g1', players: [], config: {} }, sequence: 1,
+    });
+    socket.message({
+      type: 'player_speak', data: { gameId: 'g1', publicSpeech: '这是手机上播出的第一段发言' }, sequence: 2,
+    });
+    await flush();
+    assert.equal(h.audioInstances.length, 1);
+    assert.equal(h.audioInstances[0].playCount, 2);
+    assert.equal(h.speechSynthesis.speakCount, 0);
   });
 
   await check('活动局恢复只朗读服务端仍在等待的当前发言，其余历史只显示文字', async () => {
     const h = makeHarness(); const socket = h.sockets[0]; socket.open();
     const speechHistory = [
       { type: 'player_speak', data: { gameId: 'g1', playerName: '甲', title: '', publicSpeech: '已完成' }, sequence: 1 },
-      { type: 'player_speak', data: { gameId: 'g1', playerName: '乙', title: '', publicSpeech: '待完成' }, sequence: 2 },
+      { type: 'game_paused', data: { gameId: 'g1' }, sequence: 2 },
+      { type: 'game_resumed', data: { gameId: 'g1' }, sequence: 3 },
+      { type: 'player_speak', data: { gameId: 'g1', playerName: '乙', title: '', publicSpeech: '待完成' }, sequence: 4 },
     ];
     socket.message(authenticated({
       isHost: true,
       isPresentationClient: true,
       state: state('g1', true),
-      stateSequence: 2,
+      stateSequence: 4,
       publicTimeline: speechHistory,
-      pendingPresentationSequence: 2,
+      pendingPresentationSequence: 4,
     }));
     await flush();
-    assert.equal(h.speechSynthesis.speakCount, 1, '只应朗读仍待回执的第二条');
+    assert.deepEqual(h.fetchCalls.filter(call => call.url === '/api/tts').map(call => JSON.parse(call.options.body).text), ['待完成']);
     assert.equal(h.document.getElementById('dialogueArea').children.filter((child) => child.className === 'message').length, 2);
-    h.speechSynthesis.utterances[0].onend();
-    assert.equal(socket.sent.at(-1).data.sequence, 2);
+    assert.ok(h.document.getElementById('dialogueArea').children.some(entry =>
+      entry.children[0]?.textContent === '▶ 游戏已继续'));
+    h.audioInstances[0].onended();
+    assert.equal(socket.sent.at(-1).data.sequence, 4);
   });
 
   await check('历史回放结束仍会保存位置，刷新同一局后恢复三个区域', () => {
