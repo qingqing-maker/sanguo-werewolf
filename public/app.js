@@ -340,7 +340,7 @@ function speakText(text, playerName, showMessage, sequence) {
   const display = typeof showMessage === 'function' ? showMessage : () => {};
   const item = {
     text,
-    playerName,
+    playerName: String(playerName ?? ''),
     sequence,
     epoch: ttsEpoch,
     showMessage: display,
@@ -536,10 +536,28 @@ function browserSpeak(text, playerName, epoch, done) {
     utterance.volume = 1.0;
     const voice = params.gender === 'female' ? femaleVoice : maleVoice;
     if (voice) utterance.voice = voice;
-    // speechSynthesis.cancel() 会触发 onend/onerror；跨代时不驱动队列（done 内部也有兜底校验）。
-    utterance.onend = done;
-    utterance.onerror = unableToPlay;
-    try { speechSynthesis.speak(utterance); } catch { unableToPlay(); }
+    let started = false;
+    let settled = false;
+    const finish = (failed = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(startTimeout);
+      if (epoch === ttsEpoch) {
+        if (failed) unableToPlay();
+        else done();
+      }
+    };
+    // 有些浏览器没有中文语音，也不会触发 error。未开始的朗读不能占住游戏队列。
+    const startTimeout = setTimeout(async () => {
+      await waitForTtsResume();
+      if (settled || started || epoch !== ttsEpoch) return;
+      finish(true);
+      speechSynthesis.cancel();
+    }, 3000);
+    utterance.onstart = () => { started = true; clearTimeout(startTimeout); };
+    utterance.onend = () => finish();
+    utterance.onerror = () => finish(true);
+    try { speechSynthesis.speak(utterance); } catch { finish(true); }
   });
 }
 

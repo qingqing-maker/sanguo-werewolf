@@ -50,7 +50,7 @@ services:
       - key: TTS_PROVIDER
         value: edge
       - key: TTS_TIMEOUT_MS
-        value: "5000"
+        value: "15000"
       - key: FAST_MODE
         value: "0"
       - key: PACING_SCALE

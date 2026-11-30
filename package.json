@@ -1,6 +1,6 @@
 {
   "name": "sanguo-werewolf",
-  "version": "2.4.2",
+  "version": "2.4.3",
   "description": "三国狼人杀 - 多智能体游戏框架",
   "main": "dist/index.js",
   "scripts": {

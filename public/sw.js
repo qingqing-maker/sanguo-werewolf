@@ -1,10 +1,10 @@
 'use strict';
 
 const CACHE_PREFIX = 'sanguo-shell-';
-const CACHE_NAME = CACHE_PREFIX + '2.4.2';
+const CACHE_NAME = CACHE_PREFIX + '2.4.3';
 const HOME = '/';
 const ASSETS = [
-  '/style.css?v=2.4.2', '/app.js?v=2.4.2', '/event-sequence.js?v=2.4.2',
+  '/style.css?v=2.4.3', '/app.js?v=2.4.3', '/event-sequence.js?v=2.4.3',
   '/images/wolf-seal.png', '/images/river-fortress.webp',
 ];
 
