@@ -661,6 +661,25 @@ async function main() {
     assert.equal(h.speechSynthesis.speakCount, 0);
   });
 
+  await check('语音服务超时且浏览器朗读未启动，文字保留并给原发言回执', async () => {
+    const h = makeHarness();
+    const socket = h.sockets[0];
+    socket.open();
+    socket.message(authenticated({ isHost: true, isPresentationClient: true, state: state('g1', true) }));
+    await flush();
+    const deferred = h.deferFetch();
+    socket.message({ type: 'player_speak', data: { gameId: 'g1', publicSpeech: '请听我说' }, sequence: 1 });
+    deferred.resolve({ ok: false, status: 503, json: async () => ({ reason: 'tts_timeout' }) });
+    await flush();
+    assert.equal(h.speechSynthesis.speakCount, 1);
+    assert.equal(socket.sent.some(message => message.type === 'speech_presented'), false);
+    const startTimeout = h.timers.find(timer => timer.active && timer.delay === 3000);
+    assert.ok(startTimeout);
+    await startTimeout.fn();
+    assert.equal(socket.sent.at(-1).type, 'speech_presented');
+    assert.equal(socket.sent.at(-1).data.sequence, 1);
+  });
+
   await check('活动局恢复只朗读服务端仍在等待的当前发言，其余历史只显示文字', async () => {
     const h = makeHarness(); const socket = h.sockets[0]; socket.open();
     const speechHistory = [
