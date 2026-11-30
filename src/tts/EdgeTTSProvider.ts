@@ -48,7 +48,7 @@ export class EdgeTTSProvider implements ITTSProvider {
     const close = () => { try { tts.close(); } catch { /* 忽略关闭异常 */ } };
     options.signal?.addEventListener('abort', close, { once: true });
     try {
-      await tts.setMetadata(profile.voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      await tts.setMetadata(profile.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
       const audio = await this.streamToBuffer(tts, text, profile.rate, profile.pitch, options.signal);
       if (audio.length === 0) throw new TTSError('Edge TTS 返回空音频');
       return { audio, durationMs: Date.now() - t0 };

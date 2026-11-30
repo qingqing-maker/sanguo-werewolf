@@ -49,8 +49,11 @@ export class TTSService {
 
   async synthesize(request: TTSServiceRequest): Promise<TTSResult> {
     const text = request.text;
+    if (!request.sessionId || !request.ip || typeof text !== 'string' || !text.trim()) {
+      throw new TTSServiceError('invalid_message', 'TTS 请求或文本长度非法');
+    }
     const characters = Array.from(text).length;
-    if (!request.sessionId || !request.ip || !text.trim() || characters > this.options.maxTextCharacters) {
+    if (characters > this.options.maxTextCharacters) {
       throw new TTSServiceError('invalid_message', 'TTS 请求或文本长度非法');
     }
     const now = this.options.now();

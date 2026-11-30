@@ -174,7 +174,6 @@ function makeHarness(savedScroll = new Map(), requireAudioGesture = false) {
     sessionStorage: { getItem: (key) => savedScroll.get(key) ?? null, setItem: (key, value) => savedScroll.set(key, value) },
     crypto: { getRandomValues: (array) => array.fill(1) },
     btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
-    atob: (value) => Buffer.from(value, 'base64').toString('binary'),
     Uint8Array,
     EventSequence,
     WebSocket: FakeWebSocket,
@@ -678,6 +677,24 @@ async function main() {
     await startTimeout.fn();
     assert.equal(socket.sent.at(-1).type, 'speech_presented');
     assert.equal(socket.sent.at(-1).data.sequence, 1);
+  });
+
+  await check('手机拦截自动播放后保留原生音频入口，对局继续且不会再合成', async () => {
+    const h = makeHarness(new Map(), true);
+    const socket = h.sockets[0];
+    socket.open();
+    socket.message(authenticated({ isHost: true, isPresentationClient: true, state: state('g1', true) }));
+    await flush();
+    const voice = h.deferFetch();
+    socket.message({ type: 'player_speak', data: { gameId: 'g1', playerName: '曹操', publicSpeech: '请听我说' }, sequence: 1 });
+    const clip = '/api/tts/clips/' + 'x'.repeat(32) + '.mp3';
+    voice.resolve({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ clip }) });
+    await flush();
+    assert.equal(h.document.getElementById('voiceRecovery').hidden, false);
+    assert.equal(h.document.getElementById('voiceRecoveryAudio').src, clip);
+    assert.equal(h.document.getElementById('voiceRecoveryAudio').hidden, false);
+    assert.equal(h.speechSynthesis.speakCount, 0);
+    assert.equal(socket.sent.at(-1).type, 'speech_presented');
   });
 
   await check('活动局恢复只朗读服务端仍在等待的当前发言，其余历史只显示文字', async () => {

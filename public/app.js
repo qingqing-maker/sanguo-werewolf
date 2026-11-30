@@ -151,7 +151,7 @@ let voiceAudio = null;
 let voiceActivated = false;
 let voiceActivationPending = false;
 let voicePlaybackBlocked = false;
-let voiceFailureNotified = false;
+let voiceRecoveryItem = null;
 let currentAudio = null;
 let currentAudioCleanup = null;
 let currentAudioFallback = null;
@@ -199,11 +199,9 @@ function refreshBackendTtsStatus() {
 
 function activateVoicePlayback() {
   if (!ttsEnabled || voiceActivated || voiceActivationPending || currentAudio) return;
-  // WebKit 按媒体元素授权。点击时启动本地静音 WAV，之后在同一元素切换语音源。
-  const silence = 'UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+  // 在点击回调内启动同域静音音频，再在同一播放器切换发言。
   const audio = voiceAudio ??= new Audio();
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(silence), c => c.charCodeAt(0))], { type: 'audio/wav' }));
-  audio.src = url;
+  audio.src = '/voice-unlock.wav';
   voiceActivationPending = true;
   void audio.play().then(() => {
     voiceActivated = true;
@@ -211,8 +209,96 @@ function activateVoicePlayback() {
     syncTtsButton();
   }).catch(() => {}).finally(() => {
     voiceActivationPending = false;
-    URL.revokeObjectURL(url);
   });
+}
+
+async function requestVoiceSource(item) {
+  const response = await fetch(roomApi('/api/tts'), {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+      'X-Presentation-Token': presentationToken || '',
+    },
+    body: JSON.stringify({ text: item.text, playerName: item.playerName }),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw Object.assign(new Error('语音请求失败'), { reason: detail.reason });
+  }
+  if (response.headers?.get('content-type')?.includes('application/json')) {
+    const { clip } = await response.json();
+    if (!/^\/api\/tts\/clips\/[A-Za-z0-9_-]{32}\.mp3$/.test(clip)) throw new Error('语音地址无效');
+    return { url: roomApi(clip) };
+  }
+  const url = URL.createObjectURL(await response.blob());
+  return { url, release: () => URL.revokeObjectURL(url) };
+}
+
+function clearVoiceRecovery() {
+  voiceRecoveryItem = null;
+  document.getElementById('voiceRecovery').hidden = true;
+  const audio = document.getElementById('voiceRecoveryAudio');
+  if (audio.src) {
+    audio.pause();
+    audio.removeAttribute('src');
+  }
+}
+
+function showVoiceRecovery(item, url) {
+  const audio = document.getElementById('voiceRecoveryAudio');
+  if (audio.paused === false) return;
+  // 保留已合成的可播语音，后续一次合成失败不会替换这个入口。
+  if (!url && voiceRecoveryItem && !audio.hidden && audio.src) return;
+  voiceRecoveryItem = item;
+  document.getElementById('voiceRecovery').hidden = false;
+  document.getElementById('voiceRecoveryStatus').textContent = url
+    ? `${item.playerName}的语音已就绪，点播放收听。`
+    : `${item.playerName}的语音暂未生成，可以重试。`;
+  const retry = document.getElementById('btnRetryVoice');
+  const link = document.getElementById('linkRecoveryAudio');
+  link.hidden = true;
+  retry.disabled = false;
+  retry.hidden = !!url;
+  audio.hidden = !url;
+  if (url) {
+    link.href = url;
+    audio.src = url;
+  }
+  else if (audio.src) audio.removeAttribute('src');
+}
+
+function onRecoveryAudioError() {
+  if (!voiceRecoveryItem) return;
+  const audio = document.getElementById('voiceRecoveryAudio');
+  document.getElementById('voiceRecoveryStatus').textContent = '这段语音无法播放，可以重试。';
+  document.getElementById('btnRetryVoice').hidden = false;
+  document.getElementById('linkRecoveryAudio').hidden = !audio.src;
+  audio.hidden = true;
+}
+
+async function retryVoiceClip() {
+  const originalItem = voiceRecoveryItem;
+  if (!originalItem || !isPresentationClient || !ttsEnabled) return;
+  const retry = document.getElementById('btnRetryVoice');
+  if (retry.disabled) return;
+  retry.disabled = true;
+  const status = document.getElementById('voiceRecoveryStatus');
+  status.textContent = '正在合成语音…';
+  try {
+    const source = await requestVoiceSource(originalItem);
+    if (voiceRecoveryItem !== originalItem) { source.release?.(); return; }
+    if (source.release) {
+      source.release();
+      throw new Error('当前版本未返回可重播地址');
+    }
+    showVoiceRecovery(originalItem, source.url);
+  } catch {
+    if (voiceRecoveryItem === originalItem) status.textContent = '语音服务暂时无响应，可以再试。';
+  } finally {
+    if (voiceRecoveryItem === originalItem) retry.disabled = false;
+  }
 }
 
 // 初始化语音列表
@@ -323,6 +409,8 @@ function pauseTtsPlayback() {
   if (currentAudio) {
     try { currentAudio.pause(); } catch {}
   }
+  const recovered = document.getElementById('voiceRecoveryAudio');
+  if (recovered.paused === false) recovered.pause();
   try { window.speechSynthesis?.pause?.(); } catch {}
 }
 
@@ -358,7 +446,7 @@ function speakText(text, playerName, showMessage, sequence) {
     showTtsItem(item);
     return;
   }
-  if (!ttsEnabled) {
+  if (!ttsEnabled || document.getElementById('voiceRecoveryAudio').paused === false) {
     showTtsItem(item);
     finishTtsItem(item);
     return;
@@ -433,46 +521,21 @@ async function processQueue() {
   // 优先使用服务端角色配音。
   if (backendTtsAvailable) {
     try {
-      const resp = await fetch(roomApi('/api/tts'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
-          'X-Presentation-Token': presentationToken || '',
-        },
-        body: JSON.stringify({ text, playerName }),
-      });
-      // fetch 往返期间用户可能已经换局：此时这段音频属于上一局，丢弃。
-      if (epoch !== ttsEpoch) return;
-      if (!resp.ok) {
-        const info = await resp.json().catch(() => ({}));
-        if (epoch !== ttsEpoch) return;
-        const permanentReasons = new Set(['tts_budget_exhausted', 'tts_quota_exhausted', 'tts_provider_unavailable']);
-        const transientReasons = new Set(['tts_rate_limited', 'tts_concurrency_limited', 'tts_timeout']);
-        if (permanentReasons.has(info.reason)) {
-          backendTtsAvailable = false;
-          if (info.reason === 'tts_quota_exhausted' || info.reason === 'tts_budget_exhausted') notifyTtsQuotaExhausted();
-        } else if (!transientReasons.has(info.reason)) {
-          console.warn('[TTS] 未知后端错误，当前语句回退:', info.reason || resp.status);
-        }
-        browserSpeak(text, playerName, epoch, nextTurn);
-        return;
-      }
-      const blob = await resp.blob();
-      // 读 body 也是异步的，再校验一次。
-      if (epoch !== ttsEpoch) return;
-      await waitForTtsResume();
-      if (epoch !== ttsEpoch) return;
-      const url = URL.createObjectURL(blob);
+      const source = await requestVoiceSource(item);
+      if (epoch === ttsEpoch) await waitForTtsResume();
+      if (epoch !== ttsEpoch) { source.release?.(); return; }
       const audio = voiceAudio ??= new Audio();
       let cleaned = false;
+      let playbackStarted = false;
+      let playbackTimer;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
+        clearTimeout(playbackTimer);
         audio.onended = audio.onerror = null;
         audio.pause();
         audio.removeAttribute('src');
-        URL.revokeObjectURL(url);
+        source.release?.();
       };
       const fallback = error => {
         if (cleaned || epoch !== ttsEpoch) return;
@@ -485,43 +548,51 @@ async function processQueue() {
         currentAudio = null;
         currentAudioCleanup = null;
         currentAudioFallback = null;
-        browserSpeak(text, playerName, epoch, nextTurn);
+        if (source.release) browserSpeak(text, playerName, epoch, nextTurn, () => showVoiceRecovery(item));
+        else {
+          showVoiceRecovery(item, source.url);
+          nextTurn();
+        }
       };
       currentAudio = audio;
       currentAudioCleanup = cleanup;
       currentAudioFallback = fallback;
       audio.onended = () => { cleanup(); nextTurn(); };
       audio.onerror = () => fallback();
-      audio.src = url;
+      audio.src = source.url;
+      playbackTimer = setTimeout(async () => {
+        await waitForTtsResume();
+        if (!playbackStarted) fallback();
+      }, 8000);
       await audio.play().then(() => {
         if (cleaned || epoch !== ttsEpoch) return;
+        playbackStarted = true;
+        clearTimeout(playbackTimer);
         voiceActivated = true;
         voicePlaybackBlocked = false;
-        voiceFailureNotified = false;
         syncTtsButton();
       }, fallback);
       return;
     } catch (e) {
       if (epoch !== ttsEpoch) return;
-      console.warn('[TTS] 后端合成失败，回退浏览器 TTS:', e.message);
-      // 落到浏览器 TTS
+      if (e.reason === 'tts_budget_exhausted' || e.reason === 'tts_quota_exhausted') {
+        backendTtsAvailable = false;
+        notifyTtsQuotaExhausted();
+      } else {
+        console.warn('[TTS] 后端合成失败:', e.reason || e.message);
+      }
     }
   }
 
   // 回退：浏览器 speechSynthesis
-  browserSpeak(text, playerName, epoch, nextTurn);
+  browserSpeak(text, playerName, epoch, nextTurn, () => showVoiceRecovery(item));
 }
 
-function browserSpeak(text, playerName, epoch, done) {
+function browserSpeak(text, playerName, epoch, done, onFailure) {
   if (epoch !== ttsEpoch) return;
   const unableToPlay = () => {
     if (epoch !== ttsEpoch) return;
-    if (!voiceFailureNotified) {
-      voiceFailureNotified = true;
-      showToast('语音未播放', voicePlaybackBlocked
-        ? '请点顶部的「点此开启语音」，为后续发言启用播放。'
-        : '暂时无法播放语音，对局可以继续。', 'info');
-    }
+    onFailure();
     done();
   };
   if (!window.speechSynthesis) { unableToPlay(); return; }
@@ -1252,8 +1323,9 @@ function toggleMatchPause() {
  * 照样会开始播放，于是上一局的语音漏进新一局。
  * 递增代次后，所有在途回调在每个 await 边界都会发现 epoch 不匹配而自行退出。
  */
-function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = showQueuedMessages) {
+function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = showQueuedMessages, clearRecovery = true) {
   ttsEpoch++;
+  if (clearRecovery) clearVoiceRecovery();
   currentAudioCleanup?.();
   currentAudioCleanup = null;
   currentAudio = null;
@@ -1462,6 +1534,10 @@ function returnToLobbyAfterCancel() {
 
 function toggleTts() {
   if (ttsEnabled && voicePlaybackBlocked) {
+    const audio = document.getElementById('voiceRecoveryAudio');
+    if (!document.getElementById('voiceRecovery').hidden && !audio.hidden && audio.src) {
+      void audio.play().catch(onRecoveryAudioError);
+    }
     activateVoicePlayback();
     return;
   }
@@ -1469,7 +1545,6 @@ function toggleTts() {
   try { localStorage.setItem(TTS_PREFERENCE_KEY, ttsEnabled ? '1' : '0'); } catch (_) {}
   syncTtsButton();
   if (ttsEnabled) {
-    voiceFailureNotified = false;
     activateVoicePlayback();
     refreshBackendTtsStatus();
   } else {
