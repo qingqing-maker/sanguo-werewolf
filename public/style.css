@@ -181,7 +181,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .stage-heading .room-share { flex: none; margin-right: 9px; }
 .room-share, .roster-switch { white-space: nowrap; }
 .room-share[hidden], .roster-switch[hidden] { display: none; }
-.roster-switch { margin-left: auto; font-family: inherit; letter-spacing: normal; }
+.roster-switch { flex: none; font-family: inherit; letter-spacing: normal; }
 .roster-switch[aria-checked="true"] { border-color: var(--accent-gold); background: #473021; color: #ffe3b8; }
 .stage-heading .panel-title { border-bottom: 0; }
 .lobby-view .stage-heading { display: none; }
@@ -440,6 +440,7 @@ button.player-card:hover { background: #2e251d; border-color: var(--accent-gold)
 }
 .message-system.death .system-text { border-color: #684038; color: var(--accent-red); }
 .message-system.night .system-text { border-color: #544365; color: var(--accent-purple); }
+.message-system.resumed .system-text { border-color: #515a3b; color: var(--accent-green); }
 
 .vote-item { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: .84rem; }
 .vote-item .voter { color: var(--accent-blue); font-weight: 600; }
@@ -646,10 +647,16 @@ button.player-card:hover { background: #2e251d; border-color: var(--accent-gold)
     grid-template-areas: 'stage' 'roster';
     grid-template-rows: auto auto;
   }
-  .lobby-view .player-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(137px, 1fr)); }
+  .lobby-view .player-list,
+  body.show-mobile-roster:not(.lobby-view) .player-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+    align-content: start;
+  }
   .panel-title { min-height: 33px; padding: 6px 10px; font-size: .86rem; }
   .player-list { flex-direction: row; padding: 6px; }
-  .player-card { min-width: 125px; }
+  .player-card { column-gap: 6px; }
+  .player-name-text, .player-card .player-title { white-space: nowrap; }
   .player-card .character-avatar { --avatar-size: 30px; }
   .model-info { padding: 3px 9px; }
   .welcome-hero { min-height: clamp(165px, 36vw, 260px); }
@@ -662,10 +669,6 @@ button.player-card:hover { background: #2e251d; border-color: var(--accent-gold)
     max-height: 60dvh;
     display: flex;
     box-shadow: 0 0 0 100vmax #100c09a8;
-  }
-  body.show-mobile-roster:not(.lobby-view) .player-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   }
   body:not(.lobby-view) .mobile-panel-close { display: inline-flex; margin-left: auto; min-height: 40px; }
   body:not(.lobby-view) .match-dock {

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>三国狼人杀 - 多智能体对战</title>
   <meta name="description" content="基于三国演义人物的 AI 多智能体狼人杀游戏">
-  <link rel="stylesheet" href="style.css?v=2.4.1">
+  <link rel="stylesheet" href="style.css?v=2.4.2">
 </head>
 <body class="lobby-view">
   <div id="app">
@@ -21,7 +21,7 @@
             <button class="btn-ctrl btn-pause" id="btnPause" onclick="pauseGame()">暂停</button>
             <button class="btn-ctrl btn-resume" id="btnResume" onclick="resumeGame()" style="display:none">继续</button>
             <button class="btn-ctrl btn-restart" id="btnRestart" onclick="restartGame()" title="停掉当前对局，回欢迎页重新选择难度和模式">再来一局</button>
-            <button class="btn-ctrl" id="btnTts" onclick="toggleTts()" title="开关语音">🔊 语音</button>
+            <button class="btn-ctrl" id="btnTts" onclick="toggleTts()" title="开关语音">🔊 语音已开</button>
           </div>
           <button class="btn-ctrl btn-settings" id="btnSettings" onclick="openSettings()" style="display:none">设置</button>
           <button class="btn-ctrl" id="btnLeaveRoom" type="button" onclick="leaveRoom()" hidden>回我的大厅</button>
@@ -257,7 +257,7 @@
     </div>
   </div>
 
-  <script src="event-sequence.js?v=2.4.1"></script>
-  <script src="app.js?v=2.4.1"></script>
+  <script src="event-sequence.js?v=2.4.2"></script>
+  <script src="app.js?v=2.4.2"></script>
 </body>
 </html>
