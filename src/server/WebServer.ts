@@ -6,7 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { randomBytes } from 'node:crypto';
 import { EventBus, GameEventBus } from '../game/EventBus';
-import { GameUIEvent } from '../game/GameEvents';
+import { EventPlayerSnapshot, GameUIEvent } from '../game/GameEvents';
 import { GameController } from './GameController';
 import { EventLog } from './EventLog';
 import { GameCheckpoint } from '../game/GameEngine';
@@ -16,7 +16,7 @@ import { TTSService } from '../tts/TTSService';
 import { TTSErrorReason, TTSServiceError } from '../tts/TTSProvider';
 import { readSettings, writeSettings } from './EnvConfig';
 import { resetBudgetLedger } from '../llm/BudgetLedger';
-import { projectEventForPublicReplay, projectEventForViewer, projectPlayersForViewer, ViewerContext } from './EventVisibility';
+import { EVENT_POLICIES, projectEventForPublicReplay, projectEventForViewer, projectPlayersForViewer, ViewerContext } from './EventVisibility';
 import { SessionRecord, SessionRegistry } from './SessionRegistry';
 import { ClientCommand, decodeClientCommand, decodeGameConfig, transportEvent, TransportCapabilities, TransportReasonCode } from './WebProtocol';
 
@@ -77,6 +77,7 @@ export class WebServer {
   private pendingHostReleaseSession: SessionRecord | null = null;
   private presentationConnectionId: string | null = null;
   private presentationToken: string | null = null;
+  private spectatorResult: { gameId: string; players: EventPlayerSnapshot[] } | null = null;
   private port: number;
   private nextConnectionId = 1;
 
@@ -132,13 +133,14 @@ export class WebServer {
   private setupExpress(): void {
     this.app.disable('x-powered-by');
     if (process.env.TRUST_PROXY === '1') this.app.set('trust proxy', 1);
-    this.app.use((_req, res, next) => {
+    this.app.use((req, res, next) => {
+      if (req.path === '/' || req.path === '/index.html') res.setHeader('X-Sanguo-App-Shell', '1');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
       res.setHeader('Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-        "font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' ws: wss:; img-src 'self' data:; " +
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+        "font-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; " +
         "media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
       next();
     });
@@ -148,7 +150,9 @@ export class WebServer {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ status: 'ok', roomCreated: this.sessions.hasRoom(), gameRunning: state.isRunning, checkpoints: !!this.checkpointCodec });
     });
-    this.app.use(express.static(path.resolve(__dirname, '../../public')));
+    const assets = path.resolve(__dirname, '../../public');
+    this.app.use('/images', express.static(path.join(assets, 'images'), { maxAge: '1d' }));
+    this.app.use(express.static(assets));
 
     const authenticatedOnly: express.RequestHandler = (req, res, next) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -316,6 +320,20 @@ export class WebServer {
     if (command.type === 'authenticate') { this.authenticate(context, command.token, command.checkpoint, command.deferCheckpoint); return; }
     if (!context.session) { this.sendError(context, 'authentication_required'); return; }
     const session = context.session;
+    if (command.type === 'spectator_roles') {
+      const state = this.gameController.getState();
+      const current = state.isRunning && state.gameId === command.gameId && !this.gameController.getHumanPlayerId()
+        ? state.players : undefined;
+      const previous = !state.isRunning && this.spectatorResult?.gameId === command.gameId
+        ? this.spectatorResult.players : undefined;
+      const players = current ?? previous;
+      if (!players || session.seatId) { this.sendError(context, 'forbidden'); return; }
+      this.send(context, transportEvent('spectator_roles', {
+        gameId: command.gameId, enabled: command.enabled,
+        players: projectPlayersForViewer(players, { kind: 'observer', showRoles: command.enabled }),
+      }));
+      return;
+    }
     if (command.type === 'page_visibility') {
       if (context.pageVisible !== command.visible) {
         context.pageVisible = command.visible;
@@ -414,6 +432,7 @@ export class WebServer {
       isPresentationClient: context.isPresentationClient,
       supportsPageVisibility: true,
       ...(this.gateway ? { roomGateway: true } : {}),
+      spectatorRolesAvailable: state.isRunning && !this.gameController.getHumanPlayerId(),
       presentationToken: context.isPresentationClient ? this.presentationToken : null,
       seatId: session.seatId,
       room: this.roomStateFor(session),
@@ -517,9 +536,27 @@ export class WebServer {
 
   private handleGameEvent(source: GameUIEvent): void {
     if (source.type === 'game_start') {
+      this.spectatorResult = null;
       this.cancelHostPause();
       this.syncHostPause();
       source = { ...source, data: { ...source.data, model: this.gameController.getState().model } };
+    }
+    if (this.gateway && (source.type === 'game_start' || source.type === 'phase_change' || source.type === 'game_end'
+      || source.type === 'game_cancelled' || source.type === 'game_paused' || source.type === 'llm_alert')) {
+      console.info('[对局]', JSON.stringify({
+        roomId: this.gateway.roomId, gameId: source.data.gameId, event: source.type, sequence: source.sequence,
+        ...(source.type === 'phase_change' ? { round: source.data.round, phase: source.data.phase } : {}),
+        ...(source.type === 'llm_alert' ? { kind: source.data.kind } : {}),
+      }));
+    }
+    if (EVENT_POLICIES[source.type] === 'diagnostic') return;
+    if (source.type === 'game_end' && source.data.gameId && !this.gameController.getHumanPlayerId()) {
+      this.spectatorResult = { gameId: source.data.gameId, players: source.data.players };
+    }
+    if (source.type === 'night_action_done' && !this.gameController.getHumanPlayerId()) {
+      const { gameId, roleName, targetName, reasoning } = source.data;
+      const action = reasoning === '使用解药' ? 'save' : reasoning === '使用毒药' ? 'poison' : undefined;
+      source = { ...source, type: 'night_story', data: { gameId, roleName, targetName, ...(action ? { action } : {}) } };
     }
     const publicReplay = projectEventForPublicReplay(source);
     if (publicReplay) this.eventLog.record(publicReplay);
@@ -541,8 +578,7 @@ export class WebServer {
       const player = this.gameController.getPlayers().find(candidate => candidate.id === session.seatId);
       return player?.faction ? { kind: 'player', seatId: session.seatId, faction: player.faction } : { kind: 'player', seatId: session.seatId };
     }
-    const currentGameId = this.gameController.getState().gameId;
-    return { kind: 'spectator', omniscient: !!(session.isHost && session.gameId && session.gameId === currentGameId) };
+    return { kind: 'observer' };
   }
 
   private capabilities(session: SessionRecord): TransportCapabilities {

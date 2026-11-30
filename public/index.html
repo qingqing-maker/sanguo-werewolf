@@ -5,9 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>三国狼人杀 - 多智能体对战</title>
   <meta name="description" content="基于三国演义人物的 AI 多智能体狼人杀游戏">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2.4.1">
 </head>
 <body class="lobby-view">
   <div id="app">
@@ -26,7 +24,6 @@
             <button class="btn-ctrl" id="btnTts" onclick="toggleTts()" title="开关语音">🔊 语音</button>
           </div>
           <button class="btn-ctrl btn-settings" id="btnSettings" onclick="openSettings()" style="display:none">设置</button>
-          <button class="btn-ctrl" id="btnShareRoom" type="button" onclick="copyRoomLink()" hidden>分享观战</button>
           <button class="btn-ctrl" id="btnLeaveRoom" type="button" onclick="leaveRoom()" hidden>回我的大厅</button>
         </div>
       </div>
@@ -36,7 +33,10 @@
     <main class="main">
       <!-- 左侧角色面板 -->
       <aside class="panel-left" id="rosterPanel">
-        <h2 class="panel-title panel-mobile-heading">人物名册<button class="btn-ctrl mobile-panel-close" type="button" onclick="toggleMobilePanel()">收起</button></h2>
+        <h2 class="panel-title panel-mobile-heading">人物名册
+          <button class="btn-ctrl roster-switch" id="btnSpectatorRoles" type="button" role="switch" aria-checked="false" onclick="toggleSpectatorRoles()" hidden>公开身份</button>
+          <button class="btn-ctrl mobile-panel-close" type="button" onclick="toggleMobilePanel()">收起</button>
+        </h2>
         <div class="player-list" id="playerList"></div>
         <div class="model-info" id="modelInfo"></div>
       </aside>
@@ -46,6 +46,7 @@
         <div class="stage-heading">
           <h2 class="panel-title stage-title" id="stageTitle">对局现场</h2>
           <small id="matchSaveStatus" class="match-save-status" hidden></small>
+          <button class="btn-ctrl room-share" id="btnShareRoom" type="button" onclick="copyRoomLink()" hidden>分享观战链接</button>
         </div>
         <div class="dialogue-area" id="dialogueArea">
           <div class="welcome-message" id="welcomePanel">
@@ -90,6 +91,7 @@
                   </div>
                   <button type="button" class="btn-start" id="btnCreateRoom" onclick="createRoom()" style="display:none">创建房间</button>
                   <button type="button" class="btn-start btn-back btn-close-room" id="btnCloseRoom" onclick="closeRoom()" style="display:none">关闭房间</button>
+                  <button type="button" class="btn-ctrl room-share" id="btnLobbyShare" onclick="copyRoomLink()" hidden>分享观战链接</button>
                 </div>
               </div>
               <div class="character-picker" id="characterPicker" style="display:none">
@@ -114,19 +116,13 @@
         </div>
         <nav class="match-dock" aria-label="对局操作">
           <button class="btn-ctrl" id="btnMobileRoster" type="button" aria-controls="rosterPanel" aria-expanded="false" onclick="toggleMobilePanel('roster')">人物名册</button>
-          <button class="btn-ctrl" id="btnMobileLog" type="button" aria-controls="eventsPanel" aria-expanded="false" onclick="toggleMobilePanel('events')">事件日志</button>
           <button class="btn-ctrl" id="btnMobilePause" type="button" onclick="toggleMatchPause()" hidden>暂停</button>
           <button class="btn-ctrl" id="btnMobileLobby" type="button" onclick="restartGame()" hidden>返回大厅</button>
         </nav>
       </section>
 
       <!-- 右侧信息栏 -->
-      <aside class="panel-right" id="eventsPanel">
-        <h2 class="panel-title panel-mobile-heading">事件日志<button class="btn-ctrl mobile-panel-close" type="button" onclick="toggleMobilePanel()">收起</button></h2>
-        <div class="event-log" id="eventLog">
-          <div class="log-entry log-system">等待连接服务器...</div>
-        </div>
-      </aside>
+      <div id="eventLog" hidden></div>
     </main>
   </div>
 
@@ -261,7 +257,7 @@
     </div>
   </div>
 
-  <script src="event-sequence.js"></script>
-  <script src="app.js"></script>
+  <script src="event-sequence.js?v=2.4.1"></script>
+  <script src="app.js?v=2.4.1"></script>
 </body>
 </html>

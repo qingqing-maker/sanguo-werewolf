@@ -30,6 +30,8 @@ const linkedRoom = new URLSearchParams(location.search).get('room');
 const preferredRoom = linkedRoom || localStorage.getItem(HOST_ROOM_KEY);
 let selectedRoomId = ROOM_LINK_PATTERN.test(preferredRoom || '') ? preferredRoom : null;
 let roomGateway = false;
+let spectatorRolesAvailable = false;
+let spectatorRolesShown = false;
 let roomRequestPending = false;
 let checkpointRequested = false;
 let modelFailure = null;
@@ -129,7 +131,16 @@ const CHARACTERS = new Map([
 ]);
 
 // ====== TTS 语音模块 ======
-let ttsEnabled = true;
+const TTS_PREFERENCE_KEY = 'sanguo-voice-enabled';
+const savedVoicePreference = localStorage.getItem(TTS_PREFERENCE_KEY);
+let ttsEnabled = savedVoicePreference === null ? !window.matchMedia?.('(max-width: 820px)')?.matches : savedVoicePreference === '1';
+let shellRegistrationStarted = false;
+
+function cacheGameShell() {
+  if (shellRegistrationStarted || typeof navigator === 'undefined' || !navigator.serviceWorker) return;
+  shellRegistrationStarted = true;
+  void navigator.serviceWorker.register('/sw.js').catch(() => { shellRegistrationStarted = false; });
+}
 let ttsQueue = [];
 let ttsSpeaking = false;
 let voicesLoaded = false;
@@ -311,15 +322,14 @@ function speakText(text, playerName, showMessage, sequence) {
     showTtsItem(item);
     return;
   }
-  if (!ttsEnabled) {
-    if (Number.isSafeInteger(sequence) && sequence > 0) queuedPresentationSequences.add(sequence);
-    showTtsItem(item);
-    finishTtsItem(item);
-    return;
-  }
   // 回放历史事件时静音：只恢复文字记录，不把整局语音重播一遍。
   if (replaying) {
     showTtsItem(item);
+    return;
+  }
+  if (!ttsEnabled) {
+    showTtsItem(item);
+    finishTtsItem(item);
     return;
   }
   if (Number.isSafeInteger(sequence) && sequence > 0) queuedPresentationSequences.add(sequence);
@@ -502,7 +512,7 @@ function clearPendingHumanInput() {
 function scheduleReconnect(generation) {
   if (reconnectStopped || generation !== connectionGeneration || reconnectTimer) return;
   const delay = reconnectDelayMs;
-  reconnectDelayMs = Math.min(Math.round(reconnectDelayMs * 1.8), 30_000);
+  reconnectDelayMs = Math.min(Math.round(reconnectDelayMs * 1.8), authenticatedGeneration ? 15_000 : 8_000);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     if (generation === connectionGeneration) connectWebSocket();
@@ -598,6 +608,9 @@ window.addEventListener('pageshow', event => {
   isReconnect = true;
   connectWebSocket();
 });
+window.addEventListener('online', () => {
+  if (!reconnectStopped && ws?.readyState === WebSocket.CLOSED) connectWebSocket();
+});
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 // ====== 事件处理 ======
@@ -672,9 +685,12 @@ function processEvent(msg) {
       }
       authenticated = true;
       roomGateway = !!msg.data.roomGateway;
+      if (roomGateway) cacheGameShell();
+      spectatorRolesAvailable = !!msg.data.spectatorRolesAvailable;
+      spectatorRolesShown = false;
       supportsPageVisibility = !!msg.data.supportsPageVisibility;
       if (document.hidden) reportPageVisibility(false);
-      void refreshBackendTtsStatus();
+      if (ttsEnabled) void refreshBackendTtsStatus();
       isHost = !!msg.data.isHost;
       isPresentationClient = !!msg.data.isPresentationClient;
       presentationToken = isPresentationClient ? msg.data.presentationToken || null : null;
@@ -766,6 +782,18 @@ function processEvent(msg) {
         updateCheckpointUI();
       }
       break;
+    case 'spectator_roles':
+      if (!spectatorRolesAvailable || mySeatId || !Array.isArray(msg.data.players)) break;
+      spectatorRolesShown = !!msg.data.enabled;
+      players = msg.data.players;
+      {
+        const roster = document.getElementById('playerList');
+        const offset = roster.scrollTop;
+        renderPlayerList(players);
+        roster.scrollTop = offset;
+      }
+      updateSpectatorRoleButton();
+      break;
     case 'phase_change':
       onPhaseChange(msg.data);
       break;
@@ -774,6 +802,9 @@ function processEvent(msg) {
       break;
     case 'night_action_done':
       onNightActionDone(msg.data);
+      break;
+    case 'night_story':
+      renderNightStory(msg.data);
       break;
     case 'dawn_result':
       onDawnResult(msg.data);
@@ -890,6 +921,8 @@ function processEvent(msg) {
       }
       if (replaying) replayOutcome = 'cancelled';
       currentGameId = null;
+      spectatorRolesAvailable = false;
+      spectatorRolesShown = false;
       gameStarted = false;
       gamePaused = false;
       updateControlButtons();
@@ -1140,11 +1173,8 @@ function enterGameView(title = '对局现场') {
 function toggleMobilePanel(panel) {
   const body = document.body.classList;
   const openRoster = panel === 'roster' && !body.contains('show-mobile-roster');
-  const openEvents = panel === 'events' && !mySeatId && !body.contains('show-mobile-events');
   body.toggle('show-mobile-roster', openRoster);
-  body.toggle('show-mobile-events', openEvents);
   document.getElementById('btnMobileRoster').setAttribute('aria-expanded', String(openRoster));
-  document.getElementById('btnMobileLog').setAttribute('aria-expanded', String(openEvents));
 }
 
 function toggleMatchPause() {
@@ -1197,6 +1227,8 @@ function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = 
 // 游戏结束后的“再来一局”只恢复待开始页面；用户重新选择模式后才发送 start_game。
 function resetToWelcome() {
   gameStarted = false;
+  spectatorRolesAvailable = false;
+  spectatorRolesShown = false;
   gamePaused = false;
   modelFailure = null;
   clearModelToast();
@@ -1367,15 +1399,21 @@ function returnToLobbyAfterCancel() {
 
 function toggleTts() {
   ttsEnabled = !ttsEnabled;
-  const btn = document.getElementById('btnTts');
+  try { localStorage.setItem(TTS_PREFERENCE_KEY, ttsEnabled ? '1' : '0'); } catch (_) {}
+  syncTtsButton();
   if (ttsEnabled) {
-    btn.textContent = '🔊 语音';
+    void refreshBackendTtsStatus();
   } else {
-    btn.textContent = '🔇 静音';
     // 停止当前朗读并作废在途请求。必须走 stopPendingTts（含 epoch 自增）：
     // 否则点静音时正在 fetch 的那句，返回后仍会播出来——听起来就是"按了静音还在响"。
     stopPendingTts(true);
   }
+}
+
+function syncTtsButton() {
+  const btn = document.getElementById('btnTts');
+  btn.textContent = ttsEnabled ? '🔊 语音' : '🔇 静音';
+  btn.setAttribute('aria-pressed', String(ttsEnabled));
 }
 
 // ====== 设置面板 ======
@@ -1606,7 +1644,9 @@ function updateRoomControls() {
   const pickerOpen = document.getElementById('characterPicker').style.display === 'block';
   if (modeSelect) modeSelect.style.display = roomState.isCreator && !gameStarted && !pickerOpen ? 'flex' : 'none';
   if (settingsBtn) settingsBtn.style.display = roomState.isCreator && !roomGateway ? 'inline-flex' : 'none';
-  document.getElementById('btnShareRoom').hidden = !authenticated || !roomGateway || !roomState.exists;
+  const canShare = authenticated && roomGateway && roomState.exists;
+  document.getElementById('btnShareRoom').hidden = !canShare;
+  document.getElementById('btnLobbyShare').hidden = !canShare;
   document.getElementById('btnLeaveRoom').hidden = !authenticated || !roomGateway || !selectedRoomId || roomState.isCreator;
   if (status) {
     if (!authenticated) status.textContent = '正在连接服务器…';
@@ -1641,7 +1681,7 @@ function updateControlButtons() {
   mobilePause.textContent = gamePaused ? resumeBtn.textContent : '暂停';
   mobilePause.disabled = resumeBtn.disabled;
   document.getElementById('btnMobileLobby').hidden = live || replaying;
-  document.getElementById('btnMobileLog').hidden = !!mySeatId;
+  updateSpectatorRoleButton();
   const notice = document.getElementById('modelRetryNotice');
   notice.hidden = !live || !gamePaused || !modelFailure;
   if (!notice.hidden) {
@@ -1650,6 +1690,20 @@ function updateControlButtons() {
   }
   updateCheckpointUI();
   updateRoomControls();
+}
+
+function updateSpectatorRoleButton() {
+  const button = document.getElementById('btnSpectatorRoles');
+  button.hidden = !spectatorRolesAvailable || !!mySeatId || !currentGameId || replaying;
+  button.disabled = !authenticated;
+  button.setAttribute('aria-checked', String(spectatorRolesShown));
+}
+
+function toggleSpectatorRoles() {
+  if (!authenticated || !spectatorRolesAvailable || mySeatId || !currentGameId || replaying || ws?.readyState !== WebSocket.OPEN) return;
+  const enabled = !spectatorRolesShown;
+  if (enabled && !confirm('确认查看所有角色身份？')) return;
+  ws.send(JSON.stringify({ type: 'spectator_roles', enabled, gameId: currentGameId }));
 }
 
 // ====== 人类玩家输入 ======
@@ -1895,6 +1949,7 @@ function renderActiveTimelineEvent(event) {
       addLog('游戏开始', 'system');
       break;
     case 'phase_change': onPhaseChange(event.data); break;
+    case 'night_story': renderNightStory(event.data); break;
     case 'dawn_result': onDawnResult(event.data); break;
     case 'sheriff_election_start': onSheriffElectionStart(event.data); break;
     case 'player_speak': onPlayerSpeak(event.data, event.sequence); break;
@@ -1966,6 +2021,8 @@ function onGameStart(data) {
   scrollViewReady = false;
   gameStarted = true;
   gamePaused = false;
+  spectatorRolesAvailable = !replaying && !data.config?.humanCharacterName;
+  spectatorRolesShown = false;
   modelFailure = null;
   clearModelToast();
   players = data.players;
@@ -2059,6 +2116,14 @@ function onNightActionDone(data) {
     actionText = `${data.playerName} ☠️毒药 → ${data.targetName}`;
   }
   addLog(actionText, 'night');
+}
+
+function renderNightStory(data) {
+  const role = data.roleName || '';
+  const action = data.action === 'save' ? '救治了' : data.action === 'poison' ? '下毒给'
+    : /守卫|禁卫/.test(role) ? '守护了' : /军师|预言家/.test(role) ? '查验了'
+      : /狼人|细作/.test(role) ? '袭击了' : '选择了';
+  addSystemMessage(data.targetName ? `🌙 ${role}${action}${data.targetName}` : `🌙 ${role}没有选定目标`, 'night');
 }
 
 function onDawnResult(data) {
@@ -2244,17 +2309,17 @@ function onGameEnd(data) {
     const item = document.createElement('div');
     item.className = 'reveal-item';
     const status = p.isAlive ? '存活' : '出局';
-    item.classList.add(p.faction === 'wolf' ? 'wolf' : 'good');
+    if (p.faction) item.classList.add(p.faction === 'wolf' ? 'wolf' : 'good');
     item.append(
       createCharacterAvatar(p.name),
-      createCharacterLabel(p.name, `${roleNames[p.roleType] || p.roleType} · ${status}`),
+      createCharacterLabel(p.name, p.roleType ? `${roleNames[p.roleType] || p.roleType} · ${status}` : status),
     );
     reveal.appendChild(item);
   }
   body.appendChild(reveal);
   modal.style.display = 'flex';
 
-  revealAllRoles(data.players);
+  if (data.players.some(player => player.roleType)) revealAllRoles(data.players);
   updateControlButtons();
 }
 
@@ -2658,6 +2723,7 @@ function showPhaseTransition(text, phaseClass) {
 }
 
 function addLog(text, type = '', sequence = scrollSequence, timestamp = timelineTimestamp) {
+  if (roomGateway) return; // 线上诊断在服务端日志，玩家只看对局。
   const log = document.getElementById('eventLog');
   const entry = document.createElement('div');
   entry.className = `log-entry log-${type}`;
@@ -2831,5 +2897,6 @@ function acceptCompliance() {
 
 // ====== 初始化 ======
 renderLobbyRoster();
+syncTtsButton();
 showComplianceModalIfNeeded();
 connectWebSocket();

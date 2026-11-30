@@ -36,6 +36,7 @@ export interface GameEventPayloadMap {
   phase_change: { phase: 'night' | 'dawn' | 'sheriff_election' | 'day' | 'vote'; round: number };
   night_action_start: { playerId: string; playerName: string; roleName: string };
   night_action_done: { playerId: string; playerName: string; roleName: string; targetName: string | null; reasoning: string };
+  night_story: { roleName: string; targetName: string | null; action?: 'save' | 'poison' };
   seer_result_private: { seerId: string; targetName: string; isWolf: boolean; round: number };
   dawn_result: {
     deaths: Array<{ id: string; name: string; roleType?: RoleType; faction?: Faction }>;
@@ -121,6 +122,7 @@ export type GameUIEvent = GameEventOfType<GameEventType>;
 const GAME_EVENT_TYPES: ReadonlySet<string> = new Set<GameEventType>([
   'game_start', 'game_paused', 'game_resumed', 'game_cancelled', 'human_input_required',
   'wolf_partners_private', 'phase_change', 'night_action_start', 'night_action_done',
+  'night_story',
   'seer_result_private', 'dawn_result', 'player_speak', 'sheriff_final_speech',
   'sheriff_election_start', 'sheriff_election_end', 'sheriff_elected', 'wolf_explode',
   'sheriff_speech', 'sheriff_withdraw', 'sheriff_vote', 'sheriff_vote_result',

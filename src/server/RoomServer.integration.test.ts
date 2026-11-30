@@ -77,6 +77,7 @@ async function main(): Promise<void> {
     hostB.send({ type: 'start_game' });
     const [startA, startB] = await Promise.all([hostA.waitFor('game_start'), hostB.waitFor('game_start')]);
     assert.notEqual(startA.data.gameId, startB.data.gameId);
+    assert.ok(startB.data.players.every((player: any) => !player.roleType), '观战主持人默认也看不到分配');
     const observed = await guest.waitFor('game_start');
     assert.equal(observed.data.gameId, startB.data.gameId);
     assert.ok(observed.data.players.every((player: any) => !player.roleType));
@@ -86,6 +87,20 @@ async function main(): Promise<void> {
     assert.ok(!hostB.inbox.some(event => event.data?.gameId === startA.data.gameId));
     assert.ok(!guest.inbox.some(event => event.type === 'game_checkpoint'));
     assert.equal((await create(origin, secondToken, save.data.value)).body.reason, 'invalid_checkpoint');
+
+    guest.send({ type: 'spectator_roles', enabled: true, gameId: startB.data.gameId });
+    const shown = await guest.waitFor('spectator_roles', event => event.data.enabled);
+    assert.ok(shown.data.players.every((player: any) => player.roleType && !player.wolfPartners));
+    assert.ok(!hostB.inbox.some(event => event.type === 'spectator_roles'));
+    guest.send({ type: 'spectator_roles', enabled: false, gameId: startB.data.gameId });
+    const hidden = await guest.waitFor('spectator_roles', event => !event.data.enabled);
+    assert.ok(hidden.data.players.every((player: any) => !player.roleType && !player.faction));
+    hostA.send({ type: 'spectator_roles', enabled: true, gameId: startA.data.gameId });
+    assert.equal((await hostA.waitFor('error')).data.reason, 'forbidden');
+    const night = await guest.waitFor('night_story');
+    assert.equal(night.data.gameId, startB.data.gameId);
+    assert.ok(night.data.roleName);
+    assert.ok(!night.data.playerName && !night.data.reasoning);
 
     guest.send({ type: 'pause_game' });
     assert.equal((await guest.waitFor('error')).data.reason, 'forbidden');

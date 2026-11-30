@@ -93,7 +93,7 @@ class FakeController {
   startGame(config: any, initialized?: (gameId: string, players: any[]) => void): Promise<void> {
     if (this.busy) throw new Error('GAME_BUSY');
     this.state = {
-      ...this.state, isRunning: true, gameId: 'game-test', phase: 'night',
+      ...this.state, isRunning: true, gameId: 'game-test', phase: 'night', humanCharacterName: config?.humanCharacterName ?? null,
       players: [
         { id: 'player_1', name: config?.humanCharacterName || '诸葛亮', title: '卧龙', roleType: RoleType.SEER, faction: Faction.GOOD, isAlive: true },
         { id: 'player_2', name: '曹操', title: '奸雄', roleType: RoleType.WEREWOLF, faction: Faction.WOLF, isAlive: true },
@@ -105,6 +105,7 @@ class FakeController {
   getState(): any { return { ...this.state, players: this.state.players.map((p: any) => ({ ...p })) }; }
   getPlayers(): any[] { return this.state.players.map((p: any) => ({ ...p })); }
   getPendingHumanInput(): any { return this.pending && { ...this.pending, options: { ...this.pending.options } }; }
+  getHumanPlayerId(): string | null { return this.state.humanCharacterName ? 'player_1' : null; }
   getSeatPrivateSnapshot(seatId: string): any {
     const player = this.state.players.find((p: any) => p.id === seatId);
     return player ? { seatId, roleType: player.roleType, faction: player.faction, seerResults: [], pendingInput: this.pending?.playerId === seatId ? this.getPendingHumanInput() : null } : null;
