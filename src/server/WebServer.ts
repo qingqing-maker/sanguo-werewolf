@@ -50,6 +50,8 @@ export interface WebServerOptions {
 type CheckpointStatus = 'available' | 'restored' | 'invalid' | 'ended' | 'disabled' | 'unavailable';
 const MAX_COMMAND_BYTES = 32_768;
 const MAX_AUTHENTICATION_BYTES = MAX_CHECKPOINT_LENGTH + 512;
+const TTS_CLIP_TTL_MS = 10 * 60_000;
+const TTS_CLIP_LIMIT = 6;
 
 /** Express + WebSocket 服务；认证、座位与权限均绑定到服务端会话。 */
 export class WebServer {
@@ -62,6 +64,7 @@ export class WebServer {
   private readonly eventLog: EventLog;
   private readonly sessions: SessionRegistry;
   private readonly ttsService: TTSService;
+  private readonly ttsClips = new Map<string, { audio: Buffer; expiresAt: number }>();
   private readonly eventBus: GameEventBus;
   private readonly checkpointCodec?: GameCheckpointCodec;
   private readonly authTimeoutMs: number;
@@ -208,6 +211,31 @@ export class WebServer {
     this.app.get('/api/tts/status', authenticatedOnly, (_req, res) => {
       res.json(this.ttsService.status());
     });
+    this.app.get('/api/tts/clips/:clipId.mp3', noStore, (req, res) => {
+      const clipId = req.params.clipId as string;
+      const clip = this.ttsClips.get(clipId);
+      if (!clip || clip.expiresAt <= Date.now()) {
+        this.ttsClips.delete(clipId);
+        res.sendStatus(404);
+        return;
+      }
+      const length = clip.audio.length;
+      const ranges = req.range(length);
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (ranges === -1) {
+        res.setHeader('Content-Range', `bytes */${length}`);
+        res.sendStatus(416);
+        return;
+      }
+      res.type('audio/mpeg');
+      if (ranges && ranges !== -2 && ranges.type === 'bytes' && ranges.length === 1) {
+        const { start, end } = ranges[0];
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${length}`);
+        res.status(206).send(clip.audio.subarray(start, end + 1));
+        return;
+      }
+      res.send(clip.audio);
+    });
     this.app.post('/api/tts', hostOnly, async (req, res) => {
       const session = this.sessions.findBearer(req.header('authorization'))!;
       const presenter = this.presentationConnectionId
@@ -228,12 +256,22 @@ export class WebServer {
           text: req.body?.text,
           playerName: typeof req.body?.playerName === 'string' ? req.body.playerName.slice(0, 64) : undefined,
         });
+        // 媒体标签可以用短期随机链接发起自己的 HTTP Range 请求，无需持有主持人凭证。
+        res.vary('Accept');
+        if (req.get('accept') === 'application/json') {
+          const id = randomBytes(24).toString('base64url');
+          if (this.ttsClips.size >= TTS_CLIP_LIMIT) this.ttsClips.delete(this.ttsClips.keys().next().value!);
+          this.ttsClips.set(id, { audio: result.audio, expiresAt: Date.now() + TTS_CLIP_TTL_MS });
+          res.json({ clip: `/api/tts/clips/${id}.mp3` });
+          return;
+        }
         res.type('audio/mpeg').send(result.audio);
       } catch (error: unknown) {
         const stable = error instanceof TTSServiceError
           ? error
           : new TTSServiceError('tts_provider_unavailable', 'TTS provider 调用失败', undefined, error);
         const status = this.ttsHttpStatus(stable.reason);
+        if (status === 503) console.warn('[TTS]', JSON.stringify({ roomId: this.gateway?.roomId, reason: stable.reason }));
         if (stable.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(stable.retryAfterSeconds));
         res.status(status).json({ success: false, reason: stable.reason });
       }

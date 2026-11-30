@@ -134,7 +134,7 @@ async function main(): Promise<void> {
   const controller = new FakeController();
   const eventLog = new FakeEventLog();
   const ttsProvider = new FakeTTSProvider();
-  const ttsService = new TTSService({ provider: ttsProvider, sessionRequestLimit: 1, ipRequestLimit: 100 });
+  const ttsService = new TTSService({ provider: ttsProvider, sessionRequestLimit: 2, ipRequestLimit: 100 });
   const server = new WebServer({ port: 0, controller: controller as any, eventLog: eventLog as any, authTimeoutMs: 500,
     ttsService, eventBus, controlCooldownMs: 0, minorControlCooldownMs: 0, hostDisconnectGraceMs: 25 });
   const port = await server.start(0);
@@ -282,6 +282,32 @@ async function main(): Promise<void> {
   assert.equal(ttsOk.headers.get('cache-control'), 'no-store');
   assert.equal(Buffer.from(await ttsOk.arrayBuffer()).toString(), 'offline:诸葛亮:你好');
   assert.equal(ttsProvider.calls, 1, '集成测试只调用注入的离线 provider');
+  const audioLinkResponse = await fetch(`http://127.0.0.1:${port}/api/tts`, {
+    method: 'POST', headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${hostToken}`,
+      'X-Presentation-Token': hostPresentationToken,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ text: '今日看票', playerName: '张飞' }),
+  });
+  assert.equal(audioLinkResponse.status, 200);
+  const { clip } = await audioLinkResponse.json() as { clip: string };
+  assert.match(clip, /^\/api\/tts\/clips\/[A-Za-z0-9_-]{32}\.mp3$/);
+  const clipUrl = `http://127.0.0.1:${port}${clip}`;
+  const clipHead = await fetch(clipUrl, { method: 'HEAD' });
+  const clipLength = Buffer.byteLength('offline:张飞:今日看票');
+  assert.equal(clipHead.headers.get('content-length'), String(clipLength));
+  assert.equal(clipHead.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(clipHead.headers.get('accept-ranges'), 'bytes');
+  assert.equal(clipHead.headers.get('cache-control'), 'no-store');
+  const firstBytes = await fetch(clipUrl, { headers: { Range: 'bytes=0-1' } });
+  assert.equal(firstBytes.status, 206);
+  assert.equal(firstBytes.headers.get('content-range'), `bytes 0-1/${clipLength}`);
+  assert.equal(await firstBytes.text(), 'of');
+  assert.equal((await fetch(clipUrl, { headers: { Range: 'bytes=900-901' } })).status, 416);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/tts/clips/${'x'.repeat(32)}.mp3`)).status, 404);
+  assert.equal(ttsProvider.calls, 2, '原生播放器获取音频不会再次调用语音服务');
   const ttsLimited = await fetch(`http://127.0.0.1:${port}/api/tts`, {
     method: 'POST',
     headers: {

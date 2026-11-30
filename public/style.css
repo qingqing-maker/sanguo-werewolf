@@ -189,6 +189,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .lobby-save { margin-bottom: 18px; padding: 12px; border: 1px solid #705e44; border-radius: 7px; background: #282116; }
 .lobby-save p { margin-bottom: 8px; color: #edce9e; font-size: .85rem; }
 .model-retry-notice { flex: none; padding: 8px 13px; border-top: 1px solid #8d5549; background: #35231d; color: #ffd2b5; font-size: .86rem; }
+.voice-recovery { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 7px; padding: 7px 10px; border-top: 1px solid var(--border-color); font-size: .8rem; }
+.voice-recovery [role="status"] { flex: 1 1 100%; }
+.voice-recovery audio { width: min(100%, 300px); height: 36px; }
+.voice-recovery[hidden], .voice-recovery [hidden] { display: none; }
 .match-dock, .mobile-panel-close { display: none; }
 .player-list, .dialogue-area {
   flex: 1;
