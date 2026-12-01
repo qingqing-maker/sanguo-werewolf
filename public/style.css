@@ -505,6 +505,23 @@ button.player-card:hover { background: #2e251d; border-color: var(--accent-gold)
   background: var(--bg-secondary);
 }
 .clue-dialog::backdrop { background: #100c09c7; }
+.guess-entry { align-self: flex-start; margin: 6px 10px; }
+.guess-entry[hidden], .guess-result[hidden] { display: none; }
+.guess-note { margin: 12px 15px; color: var(--text-secondary); }
+.guess-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; padding: 0 15px 16px; }
+.guess-person { display: flex; align-items: center; gap: 7px; min-height: 44px; }
+.guess-person .character-avatar { --avatar-size: 30px; }
+.guess-person[aria-pressed="true"] { border-color: var(--accent-gold); background: #493522; color: #ffe0aa; }
+.guess-result { position: relative; overflow: hidden; margin: 0 0 12px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.guess-result strong { color: var(--accent-gold); }
+.guess-result details { margin-top: 6px; font-size: .85rem; }
+.guess-result summary { cursor: pointer; }
+.guess-confetti { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.guess-confetti i { position: absolute; top: -9px; width: 5px; height: 8px; background: #efc573; animation: guess-fall 1.6s ease-out both; }
+.guess-confetti i:nth-child(3n) { background: #d67864; }
+.guess-confetti i:nth-child(3n+1) { background: #a2c498; }
+@keyframes guess-fall { from { transform: translateY(0) rotate(-20deg); } to { transform: translate(9px, 100px) rotate(250deg); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .guess-confetti { display: none; } }
 .clue-heading, .clue-marks { display: flex; align-items: center; gap: 8px; padding: 12px 15px; }
 .clue-heading { justify-content: space-between; border-bottom: 1px solid var(--border-color); }
 #cluePlayer { display: flex; align-items: center; gap: 9px; }

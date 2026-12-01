@@ -765,6 +765,16 @@ function processEvent(msg) {
 
   // 去重和 fail-closed 校验必须早于日志、TTS、DOM 和状态变更。
   if (!eventSequenceGuard.shouldProcess(msg)) return;
+  if (msg.type === 'wolf_guess_result') {
+    const result = msg.data;
+    if (!guessFinished || guess?.gameId !== result.gameId || guess.hits !== null) return;
+    if (Number.isInteger(result.hits) && result.hits >= 0 && result.hits <= 4) {
+      guess.hits = result.hits;
+      saveWolfGuess();
+    }
+    renderGuessResult(result.hits === 4 && !guessFromReplay);
+    return;
+  }
 
   // 回放控制事件不带 gameId，需在过滤器之前处理。
   if (msg.type === 'replay_start') {
@@ -918,6 +928,10 @@ function processEvent(msg) {
     case 'spectator_roles':
       if (!spectatorRolesAvailable || mySeatId || !Array.isArray(msg.data.players)) break;
       spectatorRolesShown = !!msg.data.enabled;
+      if (spectatorRolesShown && gameStarted && guess) {
+        guess.locked = true;
+        saveWolfGuess();
+      }
       players = msg.data.players;
       {
         const roster = document.getElementById('playerList');
@@ -1836,6 +1850,7 @@ function updateControlButtons() {
 }
 
 function updateSpectatorRoleButton() {
+  updateGuessEntry();
   const button = document.getElementById('btnSpectatorRoles');
   button.hidden = !spectatorRolesAvailable || !!mySeatId || !currentGameId || replaying;
   button.disabled = !authenticated;
@@ -1845,7 +1860,7 @@ function updateSpectatorRoleButton() {
 function toggleSpectatorRoles() {
   if (!authenticated || !spectatorRolesAvailable || mySeatId || !currentGameId || replaying || ws?.readyState !== WebSocket.OPEN) return;
   const enabled = !spectatorRolesShown;
-  if (enabled && !confirm('确认查看所有角色身份？')) return;
+  if (enabled && !confirm(gameStarted ? '确认查看所有角色身份？查看后，本局猜测将锁定。' : '确认查看所有角色身份？')) return;
   ws.send(JSON.stringify({ type: 'spectator_roles', enabled, gameId: currentGameId }));
 }
 
@@ -2044,6 +2059,7 @@ function applyAuthoritativeRunningState(state) {
   if (!state.modelFailure) clearModelToast();
   // 顶栏阶段/轮次：后端下发时才带 round/phase，缺失就等下一个 phase_change 事件覆盖。
   if (state.round) {
+    clueRound = state.round;
     const roundInfo = document.getElementById('roundInfo');
     if (roundInfo) roundInfo.textContent = `第 ${state.round} 轮`;
   }
@@ -2217,6 +2233,7 @@ function onGameStart(data) {
 
 function onPhaseChange(data) {
   clueRound = data.round || clueRound;
+  if (!replaying) updateGuessEntry();
   const badge = document.getElementById('phaseBadge');
   const roundInfo = document.getElementById('roundInfo');
 
@@ -2427,6 +2444,8 @@ function onGameEnd(data) {
   gamePaused = false;
   gameCancelPending = false;
   if (replaying) replayOutcome = 'completed';
+  updateGuessEntry();
+  finishWolfGuess(data);
 
   const isGoodWin = data.winner === 'good';
   const winnerText = isGoodWin ? '好人阵营胜利！' : '狼人阵营胜利！';
@@ -2585,7 +2604,143 @@ let cluePerson = null;
 let clueRows = new Map();
 let clueMarks = {};
 
+let guess = null;
+let guessFinished = false;
+let guessFromReplay = false;
+
+function loadWolfGuess(gameId) {
+  if (guess?.gameId === gameId) return;
+  guessFinished = false;
+  guessFromReplay = false;
+  guess = gameId ? { gameId, rounds: {}, locked: false, hits: null } : null;
+  if (!guess) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('sanguo-guess-' + gameId));
+    if (saved?.gameId === gameId && saved.rounds && typeof saved.rounds === 'object'
+      && (saved.hits === null || (Number.isInteger(saved.hits) && saved.hits >= 0 && saved.hits <= 4))
+      && Object.entries(saved.rounds).every(([round, ids]) => /^[1-9]\d?$|^100$/.test(round)
+        && Array.isArray(ids) && ids.length <= 4 && ids.every(id => typeof id === 'string'))) {
+      guess = saved;
+    }
+  } catch { /* 存储不可用时仍可在当前页面参与。 */ }
+}
+
+function saveWolfGuess() {
+  try { sessionStorage.setItem('sanguo-guess-' + guess.gameId, JSON.stringify(guess)); } catch {}
+}
+
+function guessPicks(round = clueRound) {
+  const last = Object.keys(guess?.rounds ?? {}).map(Number).filter(n => n <= round).sort((a, b) => b - a)[0];
+  return guess?.rounds[last] ?? [];
+}
+
+function canGuess() {
+  return guess && currentGameId === guess.gameId && gameStarted && !replaying && spectatorRolesAvailable
+    && !mySeatId && !spectatorRolesShown && !guess.locked;
+}
+
+function updateGuessEntry() {
+  const button = document.getElementById('btnGuess');
+  button.hidden = !canGuess();
+  button.disabled = !authenticated;
+  button.textContent = `猜细作 · ${guessPicks().length}/4`;
+  const dialog = document.getElementById('guessDialog');
+  if (dialog.open) {
+    if (button.hidden || button.disabled) dialog.close();
+    else renderGuessOptions();
+  }
+}
+
+function openWolfGuess() {
+  if (!authenticated || !canGuess()) return;
+  const dialog = document.getElementById('guessDialog');
+  renderGuessOptions();
+  if (!dialog.open) dialog.showModal();
+}
+
+function toggleWolfPick(id) {
+  if (!authenticated || !canGuess() || !players.some(player => player.id === id)) return;
+  const selected = guessPicks();
+  if (selected.includes(id)) guess.rounds[clueRound] = selected.filter(pick => pick !== id);
+  else if (selected.length < 4) guess.rounds[clueRound] = [...selected, id];
+  else return;
+  saveWolfGuess();
+  updateGuessEntry();
+}
+
+function renderGuessOptions() {
+  const selected = guessPicks();
+  document.getElementById('guessCount').textContent = `第 ${clueRound} 轮 · 已选 ${selected.length}/4，可随时换人`;
+  const options = document.getElementById('guessOptions');
+  options.textContent = '';
+  for (const player of players) {
+    const picked = selected.includes(player.id);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-ctrl guess-person';
+    button.setAttribute('aria-pressed', String(picked));
+    button.disabled = !picked && selected.length === 4;
+    button.append(createCharacterAvatar(player.name), document.createTextNode(player.name));
+    button.onclick = () => {
+      toggleWolfPick(player.id);
+      document.getElementById('guessOptions').children[players.indexOf(player)]?.focus();
+    };
+    options.appendChild(button);
+  }
+}
+
+function finishWolfGuess(data) {
+  const result = document.getElementById('guessResult');
+  result.hidden = true;
+  if (!guess || guess.gameId !== data.gameId || mySeatId || !Object.keys(guess.rounds).length) return;
+  guessFinished = true;
+  guessFromReplay = replaying;
+  guess.finalRound = Math.max(clueRound, ...Object.keys(guess.rounds).map(Number));
+  guess.names = Object.fromEntries(data.players.map(p => [p.id, p.name]));
+  saveWolfGuess();
+  const picks = guessPicks(guess.finalRound);
+  const pending = picks.length > 0 && guess.hits === null && ws?.readyState === WebSocket.OPEN;
+  renderGuessResult(false, pending);
+  if (pending) ws.send(JSON.stringify({ type: 'score_wolf_guess', gameId: data.gameId, picks }));
+}
+
+function renderGuessResult(celebrate, pending = false) {
+  const section = document.getElementById('guessResult');
+  section.hidden = false;
+  section.textContent = '';
+  const title = document.createElement('strong');
+  title.textContent = guess.hits === 4 ? '🎊 四名细作，全猜中了！'
+    : guess.hits !== null ? `你猜中了 ${guess.hits}/4 名细作`
+    : !guessPicks(guess.finalRound).length ? '终局时未选择细作'
+    : pending ? '正在核对你的猜测…' : '本局答案已不可用';
+  const history = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = '回看每轮猜测';
+  history.appendChild(summary);
+  const firstRound = Math.min(...Object.keys(guess.rounds).map(Number));
+  for (let round = firstRound; round <= guess.finalRound; round++) {
+    const row = document.createElement('p');
+    row.textContent = `第 ${round} 轮 · ${guessPicks(round).map(id => guess.names[id]).join('、') || '未选择'}`;
+    history.appendChild(row);
+  }
+  section.append(title, history);
+  if (celebrate) {
+    const confetti = document.createElement('div');
+    confetti.className = 'guess-confetti';
+    confetti.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 20; i++) {
+      const piece = document.createElement('i');
+      piece.style.left = (i * 5 + 1) + '%';
+      piece.style.animationDelay = ((i * 7) % 11) * 32 + 'ms';
+      confetti.appendChild(piece);
+    }
+    section.appendChild(confetti);
+    setTimeout(() => confetti.remove(), 2200);
+  }
+}
+
 function resetClueBoard(gameId) {
+  loadWolfGuess(gameId);
   const dialog = document.getElementById('clueDialog');
   if (dialog.open && gameId !== clueGameId) dialog.close();
   if (gameId !== clueGameId) cluePerson = null;

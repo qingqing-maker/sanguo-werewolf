@@ -272,6 +272,36 @@ async function main() {
     catch (error) { failed++; process.stdout.write(`  ✗ ${name}\n      ${String(error.message || error).split('\n')[0]}\n`); }
   }
 
+  await check('观战猜测按轮保留，刷新后延续，终局只有四个全中才庆祝', async () => {
+    const storage = new Map();
+    const roster = Array.from({ length: 5 }, (_, i) => ({ id: 'p' + i, name: '武将' + i, title: '', isAlive: true }));
+    function join(round) {
+      const h = makeHarness(storage);
+      h.sockets[0].open();
+      h.sockets[0].message(authenticated({ spectatorRolesAvailable: true, state: { ...state('g1', true), round, players: roster } }));
+      return h;
+    }
+    const first = join(1);
+    for (const p of roster) first.evaluate(`toggleWolfPick('${p.id}')`);
+    assert.equal(first.evaluate('guessPicks().length'), 4);
+    for (const hits of [3, 4]) {
+      const h = join(2);
+      h.evaluate("toggleWolfPick('p0'); toggleWolfPick('p4')");
+      assert.equal(h.evaluate("guessPicks(1).join(',')"), 'p0,p1,p2,p3');
+      const socket = h.sockets[0];
+      socket.message({ type: 'game_end', sequence: 1, data: { gameId: 'g1', winner: 'good', players: roster } });
+      assert.deepEqual(socket.sent.at(-1), { type: 'score_wolf_guess', gameId: 'g1', picks: ['p1','p2','p3','p4'] });
+      socket.message({ type: 'wolf_guess_result', data: { gameId: 'g1', hits } });
+      const section = h.document.getElementById('guessResult');
+      assert.equal(section.hidden, false);
+      assert.equal(section.children.some(child => child.className === 'guess-confetti'), hits === 4);
+      storage.set('sanguo-guess-g1', first.evaluate('JSON.stringify(guess)'));
+    }
+    const h = join(2);
+    h.sockets[0].message({ type: 'spectator_roles', data: { gameId: 'g1', enabled: true, players: roster } });
+    assert.equal(join(2).document.getElementById('btnGuess').hidden, true, '刷新保留亮身份后的锁定');
+  });
+
   await check('首次连接只创建一个 socket，open 后只发送一次 authenticate', async () => {
     const h = makeHarness();
     assert.equal(h.sockets.length, 1);

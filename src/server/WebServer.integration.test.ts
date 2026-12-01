@@ -492,7 +492,9 @@ async function main(): Promise<void> {
   await releaseServer.stop();
 
   const presenceController = new FakeController();
+  const presenceBus = new EventBus();
   const presenceServer = new WebServer({
+    eventBus: presenceBus,
     controller: presenceController as any, eventLog: new FakeEventLog() as any, ttsService,
     hostPauseGraceMs: 20, heartbeatIntervalMs: 250, controlCooldownMs: 0, minorControlCooldownMs: 0,
   });
@@ -539,6 +541,23 @@ async function main(): Promise<void> {
     await timedOut;
     await tick();
     assert.equal(presenceController.state.paused, true, '心跳识别手机突然掉线后暂停');
+    const picks = ['p1', 'p2', 'p3', 'p4'];
+    const requestScore = async (gameId: string, ids = picks) => {
+      const reply = onceMessage(observer.ws);
+      observer.ws.send(JSON.stringify({ type: 'score_wolf_guess', gameId, picks: ids }));
+      return (await reply).data;
+    };
+    assert.deepEqual(await requestScore('game-test'), { gameId: 'game-test', hits: null });
+    const completed = collectMessagesUntil(observer.ws, 'game_end');
+    presenceBus.runWithGameId('game-test', () => presenceBus.emit('game_end', {
+      winner: Faction.WOLF, reason: '结束', players: picks.map(id => ({
+        id, name: id, title: '', roleType: RoleType.WEREWOLF, faction: Faction.WOLF, isAlive: true,
+      })),
+    }));
+    await completed;
+    assert.deepEqual(await requestScore('game-test'), { gameId: 'game-test', hits: 4 });
+    assert.deepEqual(await requestScore('game-test', ['p1', 'p2']), { gameId: 'game-test', hits: 2 });
+    assert.deepEqual(await requestScore('other-game'), { gameId: 'other-game', hits: null });
   } finally {
     await presenceServer.stop();
   }

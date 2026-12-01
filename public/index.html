@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>三国狼人杀 - 多智能体对战</title>
   <meta name="description" content="基于三国演义人物的 AI 多智能体狼人杀游戏">
-  <link rel="stylesheet" href="style.css?v=2.4.5">
+  <link rel="stylesheet" href="style.css?v=2.5.0">
 </head>
 <body class="lobby-view">
   <div id="app">
@@ -37,6 +37,7 @@
           <button class="btn-ctrl roster-switch" id="btnSpectatorRoles" type="button" role="switch" aria-checked="false" onclick="toggleSpectatorRoles()" hidden>公开身份</button>
           <button class="btn-ctrl mobile-panel-close" type="button" onclick="toggleMobilePanel()">收起</button>
         </h2>
+        <button class="btn-ctrl guess-entry" type="button" id="btnGuess" onclick="openWolfGuess()" hidden>猜细作 · 0/4</button>
         <div class="player-list" id="playerList"></div>
         <div class="model-info" id="modelInfo"></div>
       </aside>
@@ -150,9 +151,15 @@
   </dialog>
 
   <!-- 游戏结束弹窗 -->
+  <dialog id="guessDialog" class="clue-dialog" aria-labelledby="guessHeading">
+    <div class="clue-heading"><h2 id="guessHeading">我的细作名单</h2><form method="dialog"><button class="btn-ctrl">完成</button></form></div>
+    <p class="guess-note" id="guessCount" aria-live="polite"></p>
+    <div class="guess-options" id="guessOptions"></div>
+  </dialog>
   <div class="modal-overlay" id="gameEndModal" style="display:none">
     <div class="modal">
       <div class="modal-header" id="modalHeader">🏆 游戏结束</div>
+      <section class="guess-result" id="guessResult" aria-live="polite" hidden></section>
       <div class="modal-body" id="modalBody"></div>
       <div class="modal-actions">
         <button class="btn-start btn-back" onclick="closeModal(); showRestartButton();">返回复盘</button>
@@ -264,7 +271,7 @@
     </div>
   </div>
 
-  <script src="event-sequence.js?v=2.4.5"></script>
-  <script src="app.js?v=2.4.5"></script>
+  <script src="event-sequence.js?v=2.5.0"></script>
+  <script src="app.js?v=2.5.0"></script>
 </body>
 </html>

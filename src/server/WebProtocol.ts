@@ -10,6 +10,7 @@ export type ClientCommand =
   | { type: 'ping' }
   | { type: 'page_visibility'; visible: boolean }
   | { type: 'spectator_roles'; enabled: boolean; gameId: string }
+  | { type: 'score_wolf_guess'; gameId: string; picks: string[] }
   | { type: 'start_game'; config?: Record<string, unknown> }
   | { type: 'pause_game' | 'resume_game' | 'cancel_game' }
   | { type: 'restart_game'; config?: Record<string, unknown> }
@@ -97,6 +98,13 @@ export function decodeClientCommand(value: unknown): ClientCommand | null {
       return exactKeys(value, ['type', 'enabled', 'gameId'], ['type', 'enabled', 'gameId'])
         && typeof value.enabled === 'boolean' && typeof value.gameId === 'string' && ID_PATTERN.test(value.gameId)
         ? { type: 'spectator_roles', enabled: value.enabled, gameId: value.gameId } : null;
+    case 'score_wolf_guess': {
+      const { gameId, picks } = value;
+      if (!exactKeys(value, ['type', 'gameId', 'picks']) || typeof gameId !== 'string' || !ID_PATTERN.test(gameId)
+        || !Array.isArray(picks) || picks.length < 1 || picks.length > 4
+        || !picks.every(id => typeof id === 'string' && ID_PATTERN.test(id)) || new Set(picks).size !== picks.length) return null;
+      return { type: 'score_wolf_guess', gameId, picks };
+    }
     case 'pause_game': case 'resume_game': case 'cancel_game':
       return exactKeys(value, ['type'], ['type']) ? { type: value.type } : null;
     case 'start_game': case 'restart_game': {

@@ -1,7 +1,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'sanguo-shell-';
-const VERSION = '2.4.5';
+const VERSION = '2.5.0';
 const CACHE_NAME = CACHE_PREFIX + VERSION;
 const HOME = '/';
 const VERSIONED_ASSETS = ['/style.css', '/app.js', '/event-sequence.js'].map(path => path + '?v=' + VERSION);

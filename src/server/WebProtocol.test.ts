@@ -23,6 +23,8 @@ async function main(): Promise<void> {
   });
 
   const invalid = [
+    { type: 'score_wolf_guess', gameId: 'g', picks: ['a','a'] },
+    { type: 'score_wolf_guess', gameId: 'g', picks: ['a','b','c','d','e'] },
     null, [], { type: 'authenticate', token: 'short' }, { type: 'ping', extra: true },
     { type: 'authenticate', token, checkpoint: 'not-a-checkpoint' },
     { type: 'authenticate', token, deferCheckpoint: true },

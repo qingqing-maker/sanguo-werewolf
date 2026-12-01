@@ -358,6 +358,15 @@ export class WebServer {
     if (command.type === 'authenticate') { this.authenticate(context, command.token, command.checkpoint, command.deferCheckpoint); return; }
     if (!context.session) { this.sendError(context, 'authentication_required'); return; }
     const session = context.session;
+    if (command.type === 'score_wolf_guess') {
+      const result = this.spectatorResult;
+      // 仅使用本房间已结束的全 AI 对局，公开时间线和其他观众均收不到猜测。
+      const wolves = result?.gameId === command.gameId && !session.seatId
+        ? result.players.filter(player => player.faction === 'wolf') : [];
+      const hits = wolves.length === 4 ? wolves.filter(player => command.picks.includes(player.id)).length : null;
+      this.send(context, transportEvent('wolf_guess_result', { gameId: command.gameId, hits }));
+      return;
+    }
     if (command.type === 'spectator_roles') {
       const state = this.gameController.getState();
       const current = state.isRunning && state.gameId === command.gameId && !this.gameController.getHumanPlayerId()
