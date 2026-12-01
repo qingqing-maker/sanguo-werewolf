@@ -153,8 +153,6 @@ let voiceActivationPending = false;
 let voicePlaybackBlocked = false;
 let voiceRecoveryItem = null;
 let currentAudio = null;
-let currentAudioCleanup = null;
-let currentAudioFallback = null;
 let currentTtsItem = null;
 let ttsResumeWaiters = [];
 const presentationSpeechBySequence = new Map();
@@ -406,9 +404,7 @@ function waitForTtsResume() {
 }
 
 function pauseTtsPlayback() {
-  if (currentAudio) {
-    try { currentAudio.pause(); } catch {}
-  }
+  currentAudio?.pause();
   const recovered = document.getElementById('voiceRecoveryAudio');
   if (recovered.paused === false) recovered.pause();
   try { window.speechSynthesis?.pause?.(); } catch {}
@@ -416,10 +412,7 @@ function pauseTtsPlayback() {
 
 function resumeTtsPlayback() {
   releaseTtsResumeWaiters();
-  if (currentAudio) {
-    const fallback = currentAudioFallback;
-    currentAudio.play().catch(error => fallback?.(error));
-  }
+  currentAudio?.play();
   try { window.speechSynthesis?.resume?.(); } catch {}
   processQueue();
 }
@@ -509,8 +502,6 @@ async function processQueue() {
     finishTtsItem(item);
     ttsSpeaking = false;
     currentAudio = null;
-    currentAudioCleanup = null;
-    currentAudioFallback = null;
     currentTtsItem = null;
     processQueue();
   };
@@ -526,7 +517,7 @@ async function processQueue() {
       if (epoch !== ttsEpoch) { source.release?.(); return; }
       const audio = voiceAudio ??= new Audio();
       let cleaned = false;
-      let playbackStarted = false;
+      let playAttempt = 0;
       let playbackTimer;
       const cleanup = () => {
         if (cleaned) return;
@@ -546,32 +537,42 @@ async function processQueue() {
         }
         cleanup();
         currentAudio = null;
-        currentAudioCleanup = null;
-        currentAudioFallback = null;
         if (source.release) browserSpeak(text, playerName, epoch, nextTurn, () => showVoiceRecovery(item));
         else {
           showVoiceRecovery(item, source.url);
           nextTurn();
         }
       };
-      currentAudio = audio;
-      currentAudioCleanup = cleanup;
-      currentAudioFallback = fallback;
+      currentAudio = {
+        cleanup,
+        pause() {
+          playAttempt++;
+          clearTimeout(playbackTimer);
+          audio.pause();
+        },
+        async play() {
+          const attempt = ++playAttempt;
+          clearTimeout(playbackTimer);
+          playbackTimer = setTimeout(() => {
+            if (attempt === playAttempt) fallback();
+          }, 8000);
+          try {
+            await audio.play();
+          } catch (error) {
+            if (attempt === playAttempt) fallback(error);
+            return;
+          }
+          if (cleaned || attempt !== playAttempt) return;
+          clearTimeout(playbackTimer);
+          voiceActivated = true;
+          voicePlaybackBlocked = false;
+          syncTtsButton();
+        },
+      };
       audio.onended = () => { cleanup(); nextTurn(); };
       audio.onerror = () => fallback();
       audio.src = source.url;
-      playbackTimer = setTimeout(async () => {
-        await waitForTtsResume();
-        if (!playbackStarted) fallback();
-      }, 8000);
-      await audio.play().then(() => {
-        if (cleaned || epoch !== ttsEpoch) return;
-        playbackStarted = true;
-        clearTimeout(playbackTimer);
-        voiceActivated = true;
-        voicePlaybackBlocked = false;
-        syncTtsButton();
-      }, fallback);
+      await currentAudio.play();
       return;
     } catch (e) {
       if (epoch !== ttsEpoch) return;
@@ -1326,8 +1327,7 @@ function toggleMatchPause() {
 function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = showQueuedMessages, clearRecovery = true) {
   ttsEpoch++;
   if (clearRecovery) clearVoiceRecovery();
-  currentAudioCleanup?.();
-  currentAudioCleanup = null;
+  currentAudio?.cleanup();
   currentAudio = null;
   if (window.speechSynthesis) speechSynthesis.cancel();
   // 用户只是切到静音时，不能把已经收到但尚未轮到显示的发言一起丢掉。
@@ -1353,7 +1353,6 @@ function stopPendingTts(showQueuedMessages = false, acknowledgeQueuedMessages = 
   ttsQueue = [];
   ttsSpeaking = false;
   currentTtsItem = null;
-  currentAudioFallback = null;
   releaseTtsResumeWaiters();
 }
 

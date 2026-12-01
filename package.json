@@ -1,6 +1,6 @@
 {
   "name": "sanguo-werewolf",
-  "version": "2.4.4",
+  "version": "2.4.5",
   "description": "三国狼人杀 - 多智能体游戏框架",
   "main": "dist/index.js",
   "scripts": {
@@ -25,7 +25,7 @@
     "test:sim-report": "ts-node --transpile-only src/sim_report.test.ts && ts-node --transpile-only src/simMetrics.test.ts",
     "test:mock-provider": "ts-node --transpile-only src/llm/MockProvider.test.ts",
     "test:sim-pool": "ts-node --transpile-only src/sim_pool.test.ts",
-    "test:frontend": "node public/event-sequence.test.js && node public/app.reconnect.test.js",
+    "test:frontend": "node public/event-sequence.test.js && node public/app.reconnect.test.js && node --test tests/mobile-cache.test.js",
     "test:fallback": "ts-node --transpile-only src/llm/FallbackLLMProvider.test.ts",
     "test:provider-signal": "ts-node src/llm/ProviderSignal.test.ts",
     "test:event-bus": "ts-node src/game/EventBus.test.ts",

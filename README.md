@@ -187,7 +187,8 @@ WebServer ── GameController ── GameEngine
 ### 关键模块
 
 - `src/index.ts`：加载环境、启动 Web/console、启动前做 Provider 和预算校验。
-- `src/server/WebServer.ts`：Express、WebSocket、HTTP 控制接口、事件遮罩、回放和 TTS 接口。
+- `src/server/RoomServer.ts` 是默认 Web 入口，负责创建和回收独立房间，并将 HTTP 与 WebSocket 请求分发给对应房间。
+- `src/server/WebServer.ts` 负责单个房间内的连接、控制命令、事件可见性、回放和语音接口。
 - `src/server/GameController.ts`：合并配置、创建 Provider 和 GameEngine、管理当前 gameId。
 - `src/game/GameEngine.ts`：主循环、暂停/取消、人类输入等待、猎人链、警徽传承、胜负判定。
 - `src/game/PhaseManager.ts`：夜行动、天亮、首夜警长竞选、白天发言和遗言。

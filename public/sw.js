@@ -1,10 +1,12 @@
 'use strict';
 
 const CACHE_PREFIX = 'sanguo-shell-';
-const CACHE_NAME = CACHE_PREFIX + '2.4.4';
+const VERSION = '2.4.5';
+const CACHE_NAME = CACHE_PREFIX + VERSION;
 const HOME = '/';
+const VERSIONED_ASSETS = ['/style.css', '/app.js', '/event-sequence.js'].map(path => path + '?v=' + VERSION);
 const ASSETS = [
-  '/style.css?v=2.4.4', '/app.js?v=2.4.4', '/event-sequence.js?v=2.4.4',
+  ...VERSIONED_ASSETS,
   '/images/wolf-seal.png', '/images/river-fortress.webp', '/voice-unlock.wav',
 ];
 
@@ -50,7 +52,13 @@ self.addEventListener('fetch', event => {
     event.respondWith(loadWithFallback(request, HOME, response => response.headers.has('X-Sanguo-App-Shell'), 2500));
     return;
   }
-  if (ASSETS.includes(url.pathname + url.search)) {
+  const key = url.pathname + url.search;
+  if (VERSIONED_ASSETS.includes(key)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      return (await cache.match(request)) ?? fetch(request);
+    })());
+  } else if (ASSETS.includes(key)) {
     event.respondWith(loadWithFallback(
       request, request, response => !response.headers.get('Content-Type')?.startsWith('text/html'), 1200,
     ));

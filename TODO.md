@@ -52,10 +52,10 @@
 - [x] **游戏速度过慢**：统一接入 `PACING_SCALE` 和 `FAST_MODE`，缩放 PhaseManager、GameEngine、VoteManager 的停顿。
 - [x] **TTS 失败阻塞游戏**：后端 TTS 失败时前端降级浏览器 `speechSynthesis`；额度耗尽时显示不可误解的提示。
 
-- [x] **主持权改为房间创建者自动获得**：首个打开页面的 session 不自动成为 host；没有房间时，主动创建唯一房间的会话自动成为主持人。服务端只保存 session token 摘要，同 token 可重连同一 session。
+- [x] **房间主持权**。创建独立房间的会话获得该房间的主持权，同一 token 可重连原会话。
 - [x] **TTS 接口缺少成本与滥用边界**：状态接口要求 session Bearer，合成接口进一步要求主持人 session；增加 Unicode 长度、session+IP 请求/字符滑窗、全局并发、有界队列、timeout/abort。火山 TTS 必须显式启用独立字符+调用预算账本，配置缺失 fail-closed。
-- [x] **事件重复/倒序产生重复 UI 与漏音**：业务事件使用 gameId+sequence；前端在副作用前去重，EventLog 拒绝非法/重复/倒序 sequence。活动局重连只恢复当前快照、私密座位状态和 pending input，不宣称补齐断线窗口全部事件；无活动局才回放公共历史。
-- [x] **EventBus 实例污染与监听生命周期**：EventBus 可实例化、可注入并返回幂等退订函数；WebServer 默认使用自己的实例并传给 controller/engine。兼容全局实例仍保留，当前仍非多房间架构。
+- [x] **事件重复或倒序导致重复显示与漏音**。前端按 gameId 和 sequence 去重。活动局重连时恢复公共时间线、当前快照以及本座位的待处理输入。
+- [x] **房间事件隔离**。每个房间的 WebServer 使用自己的 EventBus，同房间的 controller 和 engine 共享这个实例。
 - [x] **并发开局/重开竞态**：start 在启动、运行或重开中明确 busy；restart 同步占位，先 cancel 并等待旧引擎退出，再创建新代次，第二个并发 start/restart 稳定 busy。
 - [x] **公网主持人离线后永久占房**：最后一个主持人连接断开后进入可配置宽限期；空闲房间到期释放，活动局等结束后释放，重连会取消释放计时。
 - [x] **同一主持人多标签页 TTS 重叠**：服务端维护唯一展示端租约，只有该连接播放和回执；断线后同 token 其他标签页自动接管 pending 发言。
@@ -143,9 +143,7 @@
       回放 TTS 静音和 pending input 增加真实 `app.js` Node VM 状态机测试（`npm run test:frontend`）。
       `authenticated` 现为唯一权威握手，旧 `connected` 只显示消息；WebServer 集成测试另锁定活动局公共时间线过滤、
       唯一 TTS 展示端接管、空闲房间释放、公共回放顺序和 invalid token 的 4002 终止。
-- [x] 明确事件回放是“观众 UI 恢复”而非“游戏续局”。
-      → 回放结束的提示已写明原因：“AI 的记忆只存在于服务器内存里，重启后无法还原，
-      因此这局只能回看、不能接着打。”不再让玩家自己猜为什么不能续。
+- [x] 公共回放结束时，页面提示本局已结算、已提前结束或记录止于中途。
 - [x] 主持人浏览器保存加密的阶段存档。免费实例重启后可恢复座位、对局状态及 AI 记忆。
 - [ ] 测试回放期间 `llm_alert`、TTS、旧 gameId 事件过滤和 replay_start/replay_end 顺序。
 - [x] TTS 换局漏音已修复：根因不是"清得不彻底"，而是 `processQueue` 里 `await fetch('/api/tts')` 期间用户换局，那个在途请求无从取消，返回后照样 `new Audio().play()`。改为 `ttsEpoch` 代次令牌，每个 await 边界比对，不匹配即丢弃且不驱动队列（跨代驱动会产生两条并发消费链）。同时补齐 4 个缺失的清理点：`restartGame`（此前完全没清）、`toggleTts` 静音、`onGameStart`（兜底位）、`onReplayStart`。
@@ -251,17 +249,15 @@ interface AgentSnapshot {
 5. 重建 phaseManager/voteManager，控制流字段全部复位。
 6. 从 `state.phase` 对应的 runXxx 阶段开头重入 gameLoop。
 
-### 7.7 ROI 判断（为何暂不实现）
+### 7.7 实施结果
 
-- 当前是公网免费单实例，进程可能休眠或滚动重启；完整 checkpoint 续局仍因改造面较大暂不实现。
-- 阶段级 checkpoint 已能覆盖"崩溃后不想从头再打"的主要诉求，但改造需触碰 GameEngine + BaseAgent + 序列化通道 + 落盘 IO，且要处理阶段内重入幂等，工作量与收益不成比例。
-- 因此当前只归档设计，不动代码。若将来要做，按 7.4 阶段级方案落地，切勿走"扩大 EventLog"的捷径。
+阶段级存档已实现。恢复边界由 `src/server/GameCheckpoint.integration.test.ts` 验证。
 
 ## 八、多人上线设计边界备忘（历史方案）
 
 当前版本已支持独立房间并发和专属观战链接。房间内保留一名真人座位，所有房间共用部署额度。操作和容量见 [部署说明](./DEPLOYMENT.md)。
 
-当前项目仍是本地单进程、单局形态（GameController 单 engine 引用），但已具备进程内连接级随机 token 会话、host 命令授权、服务端座位绑定、逐连接事件投影与断线恢复 pending input。它不是账号体系，也不支持跨重启会话、多房间或多个人类座位。若将来要上线成多人在线版本，以下维度仍需补齐。
+以下 8.1–8.6 保留独立房间上线前的设计讨论。其中“现状”指当时的单局原型。
 
 ### 8.1 数据库（状态持久化）
 

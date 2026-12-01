@@ -640,6 +640,33 @@ async function main() {
     assert.equal(socket.sent.at(-1).data.sequence, 1, '恢复后真正 ended 才回执原发言 sequence');
   });
 
+  await check('加载语音时快速暂停再继续，旧播放请求中止不会跳过发言', async () => {
+    const h = makeHarness();
+    const socket = h.sockets[0];
+    socket.open();
+    socket.message(authenticated({ isHost: true, isPresentationClient: true, state: state('g1', true) }));
+    await flush();
+    let interruptFirstPlay;
+    const playNormally = h.context.Audio.prototype.play;
+    h.context.Audio.prototype.play = function () {
+      this.play = playNormally;
+      return new Promise((_, reject) => { interruptFirstPlay = reject; });
+    };
+    const voice = h.deferFetch();
+    socket.message({ type: 'player_speak', data: { gameId: 'g1', publicSpeech: '加载中暂停' }, sequence: 1 });
+    voice.resolve({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ clip: '/api/tts/clips/' + 'x'.repeat(32) + '.mp3' }) });
+    await flush();
+    socket.message({ type: 'game_paused', data: { gameId: 'g1' }, sequence: 2 });
+    socket.message({ type: 'game_resumed', data: { gameId: 'g1' }, sequence: 3 });
+    interruptFirstPlay(Object.assign(new Error('play interrupted by pause'), { name: 'AbortError' }));
+    await flush();
+    const acknowledgments = () => socket.sent.filter(event => event.type === 'speech_presented');
+    assert.equal(acknowledgments().length, 0, '继续后仍要等这段语音读完');
+    assert.equal(h.document.getElementById('voiceRecovery').hidden, true);
+    h.audioInstances[0].onended();
+    assert.deepEqual(acknowledgments().map(event => event.data.sequence), [1]);
+  });
+
   await check('手机在点击开局时激活播放器，后续发言复用同一播放器', async () => {
     const h = makeHarness(new Map(), true);
     const socket = h.sockets[0];
